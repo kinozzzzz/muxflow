@@ -502,7 +502,7 @@ fn validate(value: &PersistedAppState) -> Result<(), String> {
         if let Some(root_path) = tab.root_path.as_deref() {
             validate_text("tab root path", root_path, false)?;
             // Tab roots belong to the Unix host, including when this desktop
-            // runs on Windows. Native Path rules would reject /home/... there.
+            // runs on Windows. Native Path rules would reject /work/... there.
             if !root_path.starts_with('/') {
                 return Err("tab root path must be absolute".into());
             }
