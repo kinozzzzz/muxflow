@@ -133,8 +133,7 @@ pub mod helper;
 mod helper_release;
 mod transport;
 use transport::{
-    SshLease, acquire_control_master, acquire_control_master_for_socket,
-    discard_owned_control_masters, host_helper_path, ssh_profile_control_socket,
+    SshLease, acquire_control_master, discard_owned_control_masters, host_helper_path,
 };
 pub use transport::{close_all_control_masters, spawn_orphan_reaper};
 

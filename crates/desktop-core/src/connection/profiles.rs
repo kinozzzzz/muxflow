@@ -1,4 +1,6 @@
-use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::PathBuf, sync::Mutex};
+#[cfg(all(test, unix))]
+use std::os::unix::fs::PermissionsExt;
+use std::{collections::HashSet, fs, path::PathBuf, sync::Mutex};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -31,6 +33,7 @@ impl Default for PersistedProfiles {
     fn default() -> Self {
         Self {
             schema_version: 1,
+            #[cfg(unix)]
             profiles: vec![HostProfile {
                 id: "local".into(),
                 label: "Local".into(),
@@ -38,7 +41,12 @@ impl Default for PersistedProfiles {
                 letter: None,
                 shown: true,
             }],
+            #[cfg(unix)]
             last_profile_id: Some("local".into()),
+            #[cfg(windows)]
+            profiles: Vec::new(),
+            #[cfg(windows)]
+            last_profile_id: None,
         }
     }
 }
@@ -102,25 +110,8 @@ impl ProfileStore {
     }
 
     fn persist(&self, value: &PersistedProfiles) -> Result<(), String> {
-        let parent = self.path.parent().ok_or("profile path has no parent")?;
-        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-        fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-            .map_err(|error| error.to_string())?;
-        let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-        let temporary = self
-            .path
-            .with_extension(format!("{}.partial", Uuid::new_v4()));
-        let result: Result<(), String> = (|| {
-            fs::write(&temporary, data).map_err(|error| error.to_string())?;
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-                .map_err(|error| error.to_string())?;
-            fs::rename(&temporary, &self.path).map_err(|error| error.to_string())?;
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        let data = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+        crate::local_fs::private_atomic(&self.path, &data)
     }
 
     pub(crate) fn connection_for(&self, profile_id: &str) -> Result<ConnectionSpec, String> {
@@ -180,7 +171,7 @@ impl ProfileStore {
         if !next.profiles.iter().any(|item| item.id == profile_id) {
             return Err(format!("host profile {profile_id} does not exist"));
         }
-        if next.profiles.len() == 1 {
+        if cfg!(unix) && next.profiles.len() == 1 {
             return Err("the last host profile cannot be deleted".into());
         }
         next.profiles.retain(|item| item.id != profile_id);
@@ -195,7 +186,7 @@ impl ProfileStore {
 }
 
 fn normalize_and_validate(value: &mut PersistedProfiles) -> Result<(), String> {
-    if value.profiles.is_empty() {
+    if cfg!(unix) && value.profiles.is_empty() {
         return Err("profile list cannot be empty".into());
     }
     let mut ids = HashSet::new();
@@ -297,6 +288,7 @@ mod tests {
         let text = fs::read_to_string(root.join("profiles.json")).unwrap();
         assert!(text.contains("schemaVersion"));
         assert!(!text.contains("password"));
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(root.join("profiles.json"))
                 .unwrap()
@@ -387,7 +379,10 @@ mod tests {
                 .iter()
                 .any(|item| item.id == "ssh-remote-linux")
         );
-        assert_eq!(value.last_profile_id.as_deref(), Some("local"));
+        assert_eq!(
+            value.last_profile_id.as_deref(),
+            if cfg!(windows) { None } else { Some("local") }
+        );
         drop(value);
 
         assert!(
@@ -396,7 +391,8 @@ mod tests {
                 .unwrap_err()
                 .contains("does not exist")
         );
-        // Emptying the list would make the file itself invalid.
+        // Unix retains the default local profile. Windows permits no hosts.
+        #[cfg(unix)]
         assert!(
             store
                 .delete_profile_transactionally("local")
@@ -461,7 +457,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             store.value.lock().unwrap().last_profile_id.as_deref(),
-            Some("local")
+            if cfg!(windows) { None } else { Some("local") }
         );
 
         assert!(
@@ -494,7 +490,10 @@ mod tests {
             let path = root.join("profiles.json");
             fs::write(&path, contents).unwrap();
             let store = ProfileStore::load(path.clone()).unwrap();
-            assert_eq!(store.value.lock().unwrap().profiles[0].id, "local");
+            assert_eq!(
+                store.value.lock().unwrap().profiles,
+                PersistedProfiles::default().profiles
+            );
             let recovery = store.recovery.lock().unwrap().clone().unwrap();
             assert!(PathBuf::from(&recovery.preserved_path).exists());
             assert!(!path.exists());

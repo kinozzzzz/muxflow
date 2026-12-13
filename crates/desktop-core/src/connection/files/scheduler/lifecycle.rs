@@ -51,6 +51,8 @@ pub(crate) struct CancelState {
     requested: AtomicBool,
     transport_termination_requested: AtomicBool,
     process_id: AtomicU32,
+    #[cfg(windows)]
+    process_handle: Mutex<Option<crate::windows::ProcessHandle>>,
     reason: AtomicU8,
     phase: AtomicU8,
     finished: AtomicBool,
@@ -93,6 +95,8 @@ impl CancelState {
             requested: AtomicBool::new(false),
             transport_termination_requested: AtomicBool::new(false),
             process_id: AtomicU32::new(0),
+            #[cfg(windows)]
+            process_handle: Mutex::new(None),
             reason: AtomicU8::new(0),
             phase: AtomicU8::new(0),
             finished: AtomicBool::new(false),
@@ -120,7 +124,7 @@ impl CancelState {
         let process_id = self.process_id.swap(0, Ordering::AcqRel);
         if process_id != 0 {
             // SAFETY: process_id is the exact child returned by spawn_bulk_bridge.
-            unsafe { libc::kill(process_id as i32, libc::SIGKILL) };
+            self.terminate_process(process_id);
         }
     }
 
@@ -157,6 +161,11 @@ impl CancelState {
     }
 
     pub(crate) fn bind_process(&self, process_id: u32) -> Result<ProcessBinding<'_>, String> {
+        #[cfg(windows)]
+        {
+            *self.process_handle.lock().unwrap() =
+                Some(crate::windows::ProcessHandle::open(process_id)?);
+        }
         self.process_id.store(process_id, Ordering::Release);
         if self.transport_termination_requested() {
             self.kill_if_bound(process_id);
@@ -179,6 +188,11 @@ impl CancelState {
         if self.phase() != TransferPhase::Verifying {
             return Err("authoritative reconciliation is only valid while verifying".into());
         }
+        #[cfg(windows)]
+        {
+            *self.process_handle.lock().unwrap() =
+                Some(crate::windows::ProcessHandle::open(process_id)?);
+        }
         self.process_id.store(process_id, Ordering::Release);
         if self.transport_termination_requested() {
             self.kill_if_bound(process_id);
@@ -194,7 +208,21 @@ impl CancelState {
             .is_ok()
         {
             // SAFETY: process_id is the exact child published by the caller.
-            unsafe { libc::kill(process_id as i32, libc::SIGKILL) };
+            self.terminate_process(process_id);
+        }
+    }
+
+    fn terminate_process(&self, process_id: u32) {
+        #[cfg(unix)]
+        unsafe {
+            libc::kill(process_id as i32, libc::SIGKILL);
+        }
+        #[cfg(windows)]
+        {
+            let _ = process_id;
+            if let Some(handle) = self.process_handle.lock().unwrap().as_ref() {
+                handle.terminate();
+            }
         }
     }
 
@@ -258,7 +286,7 @@ impl CancelState {
         DeadlineGuard(state)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(crate) fn arm_test_deadline(
         self: &Arc<Self>,
         timeout: std::time::Duration,

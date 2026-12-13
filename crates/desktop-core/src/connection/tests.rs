@@ -41,6 +41,7 @@ fn disconnected_client_rejects_mutation_without_queueing() {
 /// late answers; the third in a row, with nothing answered between them, is
 /// the stalled lane and is still torn down.
 #[test]
+#[cfg(unix)]
 fn a_late_answer_keeps_the_bridge_and_a_run_of_them_does_not() {
     use std::{fs::File, os::fd::FromRawFd};
 
@@ -108,6 +109,7 @@ fn a_late_answer_keeps_the_bridge_and_a_run_of_them_does_not() {
 /// `tokio::task::spawn_blocking` panics there, so this goes through to the bytes
 /// the host would read.
 #[test]
+#[cfg(unix)]
 fn terminal_colors_reach_the_host_from_a_thread_without_a_runtime() {
     use std::{fs::File, io::Read, os::fd::FromRawFd};
 
@@ -150,6 +152,7 @@ fn terminal_colors_reach_the_host_from_a_thread_without_a_runtime() {
 }
 
 #[test]
+#[cfg(unix)]
 fn a_failed_fire_and_forget_input_write_reconnects_the_transport() {
     use std::{fs::File, os::fd::FromRawFd};
 

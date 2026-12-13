@@ -673,11 +673,17 @@ impl ConnectionForm {
                 )
                 .child(
                     RadioGroup::horizontal("connection-mode")
-                        .child(Radio::new("connection-mode-local").label("Local"))
+                        .when(!cfg!(windows), |group| {
+                            group.child(Radio::new("connection-mode-local").label("Local"))
+                        })
                         .child(Radio::new("connection-mode-ssh").label("SSH"))
-                        .selected_index(Some(usize::from(mode == ConnectionMode::Ssh)))
+                        .selected_index(Some(if cfg!(windows) {
+                            0
+                        } else {
+                            usize::from(mode == ConnectionMode::Ssh)
+                        }))
                         .on_change(move |index, _, cx| {
-                            let next = if *index == 0 {
+                            let next = if !cfg!(windows) && *index == 0 {
                                 ConnectionMode::Local
                             } else {
                                 ConnectionMode::Ssh

@@ -136,6 +136,7 @@ fn dropping_the_final_lease_keeps_the_master_warm_for_control_persist() {
     drop(SshLease {
         master: master.clone(),
         route: LeaseRoute::Multiplexed,
+        socket_identity: None,
     });
     let state = master.coordination.state.lock().unwrap();
     assert!(
@@ -221,6 +222,7 @@ fn suspect_external_master_is_preserved_and_bypassed_directly() {
     let lease = SshLease {
         master,
         route: LeaseRoute::Direct,
+        socket_identity: None,
     };
     let mut command = ssh_base(None);
     lease
@@ -460,6 +462,7 @@ fn revalidation_requested_during_probe_is_not_lost() {
     let lease = SshLease {
         master: master.clone(),
         route: LeaseRoute::Direct,
+        socket_identity: None,
     };
     let probe_started = Arc::new(Barrier::new(2));
     let probe_resume = Arc::new(Barrier::new(2));
@@ -861,6 +864,36 @@ fn control_socket_rejects_regular_files_and_symlinks() {
     fs::remove_file(&socket).unwrap();
     std::os::unix::fs::symlink("missing", &socket).unwrap();
     assert!(validate_control_socket(&socket).is_err());
+}
+
+#[test]
+fn leased_socket_cannot_fall_back_to_a_new_connection_after_replacement() {
+    let temporary = tempfile::tempdir().unwrap();
+    let socket = temporary.path().join("leased.sock");
+    let _original = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    let master = master_entry("leased-host", None, &socket).unwrap();
+    let lease = SshLease {
+        socket_identity: validated_control_socket_identity(&socket).unwrap(),
+        master,
+        route: LeaseRoute::Multiplexed,
+    };
+    let mut command = Command::new("ssh");
+    lease.configure(&mut command, "leased-host", None).unwrap();
+    assert!(command.get_args().any(|arg| arg == "ProxyCommand=false"));
+    fs::remove_file(&socket).unwrap();
+    assert!(
+        lease
+            .configure(&mut Command::new("ssh"), "leased-host", None)
+            .is_err()
+    );
+    let _replacement = UnixListener::bind(&socket).unwrap();
+    fs::set_permissions(&socket, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(
+        lease
+            .configure(&mut Command::new("ssh"), "leased-host", None)
+            .is_err()
+    );
 }
 
 #[test]

@@ -10,11 +10,14 @@ pub(crate) mod bulk_pool;
 pub(crate) mod bulk_protocol;
 mod cleanup;
 mod clipboard_staging;
+#[cfg(unix)]
 mod destination_lease;
 pub mod download_manager;
 mod download_naming;
 pub mod download_opener;
+#[cfg_attr(windows, path = "files/windows/local_destination.rs")]
 mod local_destination;
+#[cfg_attr(windows, path = "files/windows/local_staging.rs")]
 mod local_staging;
 #[cfg(test)]
 mod manager_acceptance;
@@ -34,6 +37,7 @@ pub use upload_manager::UploadManager;
 pub(super) const BULK_CHUNK_BYTES: u32 = 1024 * 1024;
 pub(super) const MAX_QUEUED_TRANSFERS: usize = 128;
 
+#[cfg(unix)]
 fn identity_component<T>(value: T, label: &str) -> Result<u64, String>
 where
     T: TryInto<u64>,

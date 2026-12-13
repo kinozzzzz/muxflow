@@ -2,7 +2,6 @@ use std::{
     ffi::OsString,
     fs::File,
     io::Write,
-    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime},
@@ -30,7 +29,7 @@ pub(super) fn stage_clipboard_png(png_bytes: &[u8]) -> Result<Value, String> {
         return Err("clipboard image does not have a valid PNG signature".into());
     }
     validate_png_dimensions(png_bytes)?;
-    let home = std::env::var_os("HOME").ok_or("HOME is unavailable")?;
+    let home = crate::local_fs::home_dir().ok_or("HOME is unavailable")?;
     let home = PathBuf::from(home);
     if !home.is_absolute() {
         return Err("HOME must be absolute".into());
@@ -42,7 +41,7 @@ pub(super) fn stage_clipboard_png(png_bytes: &[u8]) -> Result<Value, String> {
     let file_name = OsString::from(format!("{id}.png"));
     let path = directory.join(&file_name);
     let mut file = staging.create_private(&file_name)?;
-    lock_file(&file, libc::LOCK_EX)?;
+    lock_file(&file, true)?;
     let mut written = 0_u64;
     for chunk in png_bytes.chunks(64 * 1024) {
         written = written
@@ -88,7 +87,7 @@ fn validate_png_dimensions(png: &[u8]) -> Result<(), String> {
 }
 
 pub(super) fn lock_owned_source(path: &Path, file: File) -> Result<Option<Arc<File>>, String> {
-    let Some(home) = std::env::var_os("HOME") else {
+    let Some(home) = crate::local_fs::home_dir() else {
         return Ok(None);
     };
     let expected = clipboard_cache_path(&PathBuf::from(home));
@@ -99,7 +98,7 @@ pub(super) fn lock_owned_source(path: &Path, file: File) -> Result<Option<Arc<Fi
     {
         return Ok(None);
     }
-    lock_file(&file, libc::LOCK_SH)?;
+    lock_file(&file, false)?;
     Ok(Some(Arc::new(file)))
 }
 
@@ -111,7 +110,7 @@ fn cleanup_owned_clipboard(directory: &LocalOwnedDirectory) -> Result<(), String
         if !owned_clipboard_name(&name.to_string_lossy())
             || !metadata.regular
             || metadata.symlink
-            || metadata.uid != unsafe { libc::geteuid() }
+            || !metadata.owned
         {
             continue;
         }
@@ -123,7 +122,8 @@ fn cleanup_owned_clipboard(directory: &LocalOwnedDirectory) -> Result<(), String
             continue;
         }
         let opened = file.metadata().map_err(|error| error.to_string())?;
-        if opened.dev() != metadata.device || opened.ino() != metadata.inode {
+        let (device, inode) = super::local_staging::file_identity(&file)?;
+        if device != metadata.device || inode != metadata.inode {
             continue;
         }
         total = total.saturating_add(opened.len());
@@ -140,8 +140,14 @@ fn cleanup_owned_clipboard(directory: &LocalOwnedDirectory) -> Result<(), String
         if !old && total <= RETENTION_BYTES {
             continue;
         }
-        let opened = file.metadata().map_err(|error| error.to_string())?;
-        if directory.quarantine_and_delete(&name, opened.dev(), opened.ino())? {
+        #[cfg(unix)]
+        let removed = {
+            let (device, inode) = super::local_staging::file_identity(&file)?;
+            directory.quarantine_and_delete(&name, device, inode)?
+        };
+        #[cfg(windows)]
+        let removed = directory.quarantine_and_delete(&name, &file)?;
+        if removed {
             total = total.saturating_sub(size);
         }
     }
@@ -157,7 +163,7 @@ fn clipboard_destination_name(id: Uuid) -> String {
     format!("clipboard-{id}.png")
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{
@@ -214,7 +220,7 @@ mod tests {
         let active_path = directory.join(&active_name);
         let active = staging.create_private(&active_name).unwrap();
         active.set_len(RETENTION_BYTES + 1).unwrap();
-        lock_file(&active, libc::LOCK_SH).unwrap();
+        lock_file(&active, false).unwrap();
         let stale_name = OsString::from(format!("{}.png", Uuid::new_v4()));
         let stale_path = directory.join(&stale_name);
         staging

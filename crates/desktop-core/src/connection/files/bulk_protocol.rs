@@ -1,6 +1,5 @@
 use std::{
     io::{BufReader, Read, Write},
-    os::fd::AsRawFd,
     process::{ChildStdin, ChildStdout},
     time::{Duration, Instant},
 };
@@ -111,8 +110,8 @@ impl<'a> BulkProtocolClient<'a> {
         cancelled: &dyn Fn() -> bool,
         deadline: &DeadlineGuard,
     ) -> Result<(), String> {
-        set_nonblocking(reader.get_ref().as_raw_fd(), "response")?;
-        set_nonblocking(stdin.as_raw_fd(), "request")?;
+        set_nonblocking(crate::pipe::handle(reader.get_ref()), "response")?;
+        set_nonblocking(crate::pipe::handle(stdin), "request")?;
         let mut decoder = FrameAccumulator::default();
         let mut next_id = 2;
         let mut clean = true;
@@ -154,8 +153,8 @@ impl<'a> BulkProtocolClient<'a> {
                         .map_err(|error| error.to_string())?;
                     deadline.touch();
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_ready(client.reader.get_ref().as_raw_fd(), libc::POLLIN, 20)?;
+                Err(error) if crate::pipe::would_block(&error) => {
+                    wait_ready(crate::pipe::handle(client.reader.get_ref()), false, 20)?;
                 }
                 Err(error) => return Err(error.to_string()),
             }
@@ -334,8 +333,8 @@ impl<'a> BulkProtocolClient<'a> {
             let count = match self.reader.read(&mut bytes) {
                 Ok(0) => return Err(RequestFailure::Transport("bulk bridge disconnected".into())),
                 Ok(count) => count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_ready(self.reader.get_ref().as_raw_fd(), libc::POLLIN, 20)
+                Err(error) if crate::pipe::would_block(&error) => {
+                    wait_ready(crate::pipe::handle(self.reader.get_ref()), false, 20)
                         .map_err(RequestFailure::Transport)?;
                     continue;
                 }
@@ -368,10 +367,17 @@ impl<'a> BulkProtocolClient<'a> {
         let mut offset = 0;
         while offset < bytes.len() && Instant::now() < deadline {
             match self.stdin.write(&bytes[offset..]) {
+                #[cfg(unix)]
                 Ok(0) => return,
+                #[cfg(windows)]
+                Ok(0) => {
+                    if wait_ready(crate::pipe::handle(self.stdin), true, 10).is_err() {
+                        return;
+                    }
+                }
                 Ok(written) => offset += written,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if wait_ready(self.stdin.as_raw_fd(), libc::POLLOUT, 10).is_err() {
+                Err(error) if crate::pipe::would_block(&error) => {
+                    if wait_ready(crate::pipe::handle(self.stdin), true, 10).is_err() {
                         return;
                     }
                 }
@@ -400,6 +406,12 @@ impl<'a> BulkProtocolClient<'a> {
                 return Err(RequestFailure::Cancelled);
             }
             match self.stdin.write(&bytes[offset..]) {
+                #[cfg(windows)]
+                Ok(0) => {
+                    wait_ready(crate::pipe::handle(self.stdin), true, 10)
+                        .map_err(RequestFailure::Transport)?;
+                }
+                #[cfg(unix)]
                 Ok(0) => {
                     return Err(RequestFailure::Transport(
                         "bulk request stream closed".into(),
@@ -411,8 +423,8 @@ impl<'a> BulkProtocolClient<'a> {
                         deadline.touch();
                     }
                 }
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_ready(self.stdin.as_raw_fd(), libc::POLLOUT, 10)
+                Err(error) if crate::pipe::would_block(&error) => {
+                    wait_ready(crate::pipe::handle(self.stdin), true, 10)
                         .map_err(RequestFailure::Transport)?;
                 }
                 Err(error) => return Err(RequestFailure::Transport(error.to_string())),
@@ -471,36 +483,14 @@ impl<'a> BulkProtocolClient<'a> {
     }
 }
 
-fn set_nonblocking(fd: i32, label: &str) -> Result<(), String> {
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(format!(
-            "could not make bulk {label} stream cancellable: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
-    Ok(())
+fn set_nonblocking(fd: crate::pipe::PipeHandle, _label: &str) -> Result<(), String> {
+    crate::pipe::nonblocking(fd)
+}
+fn wait_ready(fd: crate::pipe::PipeHandle, write: bool, timeout_ms: i32) -> Result<(), String> {
+    crate::pipe::wait(fd, write, timeout_ms)
 }
 
-fn wait_ready(fd: i32, events: libc::c_short, timeout_ms: libc::c_int) -> Result<(), String> {
-    let mut descriptor = libc::pollfd {
-        fd,
-        events,
-        revents: 0,
-    };
-    // SAFETY: descriptor points to one initialized pollfd for the duration of
-    // the call. The short timeout retains cancellation/deadline polling.
-    let result = unsafe { libc::poll(&mut descriptor, 1, timeout_ms) };
-    if result < 0 {
-        let error = std::io::Error::last_os_error();
-        if error.kind() != std::io::ErrorKind::Interrupted {
-            return Err(error.to_string());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{

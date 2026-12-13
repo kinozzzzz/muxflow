@@ -9,11 +9,14 @@ use std::{
 
 use super::ConnectionSpec;
 
+#[cfg(unix)]
+mod control_master;
+#[cfg(windows)]
+#[path = "transport/direct.rs"]
 mod control_master;
 pub(crate) use control_master::discard_owned_control_masters;
 pub(super) use control_master::{
     SshLease, acquire_control_master, acquire_control_master_cancellable,
-    acquire_control_master_for_socket, ssh_profile_control_socket,
 };
 pub use control_master::{close_all_control_masters, spawn_orphan_reaper};
 
@@ -29,6 +32,8 @@ pub(super) fn spawn_bridge(
     }
     let result = (|| {
         connection.validate()?;
+        #[cfg(windows)]
+        crate::windows::ensure_process_job()?;
         let mut command = match connection {
             ConnectionSpec::Local => {
                 let mut command = Command::new(host_helper_path()?);
@@ -59,7 +64,7 @@ pub(super) fn spawn_bridge(
             // path, a refused SSH key, a missing helper — reached the user as the
             // single generic string "host closed during handshake" (M10-E058).
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_owned()
             .map_err(|error| format!("failed to start host bridge: {error}"))
     })();
     if measured {
@@ -150,6 +155,8 @@ pub(crate) fn spawn_bulk_bridge(
     }
     let result = (|| {
         connection.validate()?;
+        #[cfg(windows)]
+        crate::windows::ensure_process_job()?;
         let mut command = match connection {
             ConnectionSpec::Local => {
                 let mut command = Command::new(host_helper_path()?);
@@ -181,7 +188,7 @@ pub(crate) fn spawn_bulk_bridge(
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
-            .spawn()
+            .spawn_owned()
             .map_err(|error| format!("failed to start independent bulk bridge: {error}"))?;
         Ok(child)
     })();
@@ -196,42 +203,52 @@ pub(crate) fn spawn_bulk_bridge(
 }
 
 pub(super) fn host_helper_path() -> Result<PathBuf, String> {
-    if let Some(path) = std::env::var_os("ADE_HOST_HELPER_PATH") {
-        return Ok(path.into());
-    }
-    let current = std::env::current_exe().map_err(|error| error.to_string())?;
-    let mut sibling_path = None;
-    if let Some(parent) = current.parent() {
-        let sibling = parent.join("muxflow-host");
-        if sibling.is_file() {
-            return Ok(sibling);
-        }
-        sibling_path = Some(sibling);
-    }
-    #[cfg(debug_assertions)]
+    #[cfg(windows)]
+    return Err("Local tmux sessions require Linux or macOS; add an SSH host".into());
+    #[cfg(unix)]
     {
-        for profile in ["debug", "release"] {
-            let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../target")
-                .join(profile)
-                .join("muxflow-host");
-            if candidate.is_file() {
-                return Ok(candidate);
+        if let Some(path) = std::env::var_os("ADE_HOST_HELPER_PATH") {
+            return Ok(path.into());
+        }
+        let current = std::env::current_exe().map_err(|error| error.to_string())?;
+        let mut sibling_path = None;
+        if let Some(parent) = current.parent() {
+            let sibling = parent.join("muxflow-host");
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+            sibling_path = Some(sibling);
+        }
+        #[cfg(debug_assertions)]
+        {
+            for profile in ["debug", "release"] {
+                let candidate = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../target")
+                    .join(profile)
+                    .join("muxflow-host");
+                if candidate.is_file() {
+                    return Ok(candidate);
+                }
             }
         }
+        // The banner this produces is the only thing the user sees, so it names the
+        // path that was checked and the command that fills it (P12-U004).
+        Err(format!(
+            "muxflow-host helper is not installed beside the desktop{}. Build it with `cargo build -p muxflow-host`, or install a package with `release/linux/build-and-install.sh` or `release/macos/build-and-install.sh`.",
+            sibling_path
+                .map(|path| format!(" (looked for {})", path.display()))
+                .unwrap_or_default()
+        ))
     }
-    // The banner this produces is the only thing the user sees, so it names the
-    // path that was checked and the command that fills it (P12-U004).
-    Err(format!(
-        "muxflow-host helper is not installed beside the desktop{}. Build it with `cargo build -p muxflow-host`, or install a package with `release/linux/build-and-install.sh` or `release/macos/build-and-install.sh`.",
-        sibling_path
-            .map(|path| format!(" (looked for {})", path.display()))
-            .unwrap_or_default()
-    ))
 }
 
 pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
     let mut command = Command::new("ssh");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
+    }
     if let Some(path) = config_path {
         command.arg("-F").arg(path);
     }
@@ -268,4 +285,20 @@ pub(super) fn ssh_base(config_path: Option<&str>) -> Command {
 /// of the master connection, so they are applied where masters are created.
 fn apply_control_lane_options(command: &mut Command) {
     command.args(["-o", "Compression=yes", "-o", "IPQoS=lowdelay"]);
+}
+
+pub(crate) trait SpawnOwned {
+    fn spawn_owned(&mut self) -> std::io::Result<std::process::Child>;
+}
+impl SpawnOwned for Command {
+    fn spawn_owned(&mut self) -> std::io::Result<std::process::Child> {
+        #[cfg(unix)]
+        {
+            self.spawn()
+        }
+        #[cfg(windows)]
+        {
+            crate::windows::spawn_child(self)
+        }
+    }
 }

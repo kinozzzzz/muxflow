@@ -1,4 +1,5 @@
-# The merge gate: Linux only, every job side by side, finishing in about ten
+# The merge gate: Linux Rust checks and Windows launcher checks run side by side.
+# The Linux jobs normally finish in about ten
 # minutes. Every check here must be fast, deterministic on a hosted runner, and
 # need no secrets, because it also runs on pull requests from forks. `ci-ok` is
 # the one check branch protection requires.
@@ -164,6 +165,7 @@ jobs:
           release/check-version.sh
           bash tests/release/test-tags.sh
           bash tests/release/test-build-apk.sh
+          python3 tests/release/test_windows_wsl.py
           node --test release/license-notices.test.mjs release/helpers-manifest.test.mjs
       - name: TypeScript
         run: |
@@ -178,6 +180,18 @@ jobs:
         run: |
           pnpm --filter @muxflow/mobile protocol:check
           pnpm --filter @muxflow/mobile webview:check
+
+  windows-entry:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Windows PowerShell 5.1 entry point
+        shell: powershell
+        run: ./tests/release/test-windows-entry.ps1
+      - name: PowerShell 7 entry point
+        shell: pwsh
+        run: ./tests/release/test-windows-entry.ps1
 
   # Keeps GPL and AGPL code out of the app; see deny.toml. Only the license
   # check runs. It reads Cargo.lock and the registry, so no build is needed.
@@ -196,7 +210,7 @@ jobs:
   # cancelled, so adding or renaming a job never touches branch protection.
   ci-ok:
     if: always()
-    needs: [rust-test, rust-lint, typescript, licenses]
+    needs: [rust-test, rust-lint, typescript, windows-entry, licenses]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

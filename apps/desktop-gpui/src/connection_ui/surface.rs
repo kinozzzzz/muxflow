@@ -281,7 +281,7 @@ impl ConnectionSurface {
                     open_confirmation(
                         Confirmation {
                             title: "Reset saved host profiles?",
-                            detail: "Keep the preserved invalid profile file and write a fresh Local profile. tmux sessions and terminal processes are not changed.".into(),
+                            detail: (if cfg!(windows) { "Keep the preserved invalid profile file and start with an empty SSH host list. Remote sessions are unchanged." } else { "Keep the preserved invalid profile file and write a fresh Local profile. tmux sessions and terminal processes are not changed." }).into(),
                             confirm_label: "Use recovered defaults",
                             destructive: false,
                             on_confirm: Box::new(move |_, cx| {

@@ -1,16 +1,16 @@
+use super::transport::SpawnOwned;
 use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
-    process::Command,
 };
 
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ConnectionSpec, SshLease, acquire_control_master, acquire_control_master_for_socket,
-    helper_release, host_helper_path, ssh_profile_control_socket, validate_ssh_target,
+    ConnectionSpec, SshLease, acquire_control_master, helper_release, host_helper_path,
+    validate_ssh_target,
 };
 
 pub async fn probe_remote_helper(connection: ConnectionSpec) -> Result<serde_json::Value, String> {
@@ -140,62 +140,231 @@ fn install_remote_helper_inner(
         HelperSource::Release(target) => helper_release::released_helper(&target)?,
     };
     let digest = sha256_file(&artifact)?;
-    let mut command = Command::new(host_helper_path()?);
-    command
-        .args(["helper", "install", &target, "--artifact"])
-        .arg(&artifact)
-        .args([
-            "--digest",
-            &digest,
-            "--expected-arch",
-            normalize_architecture(remote_arch),
-        ]);
-    if let Some(control_socket) = lease.control_socket() {
-        command.arg("--control-socket").arg(control_socket);
-    }
-    if let Some(path) = config_path {
-        command.args(["--config", &path]);
-    }
-    if allow_upgrade {
-        command.arg("--allow-upgrade");
-    }
-    let output = command.output().map_err(|error| error.to_string())?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
-    } else {
-        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
-    }
+    let transport = HelperTransport {
+        target: &target,
+        config: config_path.as_deref(),
+        lease: &lease,
+    };
+    remote_helper::install(
+        &transport,
+        &remote_helper::Options {
+            target: target.clone(),
+            config: config_path.as_ref().map(PathBuf::from),
+            remote_path: "$HOME/.local/bin/muxflow-host".into(),
+            artifact: Some(artifact),
+            digest: Some(digest),
+            expected_arch: Some(normalize_architecture(remote_arch).into()),
+            allow_upgrade,
+            control_socket: None,
+            test_fail_after_shutdown: false,
+        },
+    )
+    .map_err(|e| format!("{e:#}"))
 }
 
 fn run_remote_probe(
     profile_id: &str,
     target: &str,
-    config_path: Option<&str>,
+    config: Option<&str>,
 ) -> Result<serde_json::Value, String> {
     validate_ssh_target(target)?;
-    let control_socket = ssh_profile_control_socket(profile_id, target, config_path)?;
-    let lease = acquire_control_master_for_socket(target, config_path, &control_socket, &|| false)?;
-    run_remote_probe_with_lease(target, config_path, &lease)
+    let connection = ConnectionSpec::Ssh {
+        profile_id: profile_id.into(),
+        target: target.into(),
+        config_path: config.map(str::to_owned),
+    };
+    let lease = acquire_control_master(&connection)?.ok_or("SSH profile required")?;
+    run_remote_probe_with_lease(target, config, &lease)
 }
-
 fn run_remote_probe_with_lease(
     target: &str,
-    config_path: Option<&str>,
+    config: Option<&str>,
     lease: &SshLease,
 ) -> Result<serde_json::Value, String> {
-    let mut command = Command::new(host_helper_path()?);
-    command.args(["helper", "probe", target]);
-    if let Some(control_socket) = lease.control_socket() {
-        command.arg("--control-socket").arg(control_socket);
+    let transport = HelperTransport {
+        target,
+        config,
+        lease,
+    };
+    let report = remote_helper::probe(&transport, "$HOME/.local/bin/muxflow-host")
+        .map_err(|e| format!("{e:#}"))?;
+    serde_json::to_value(report).map_err(|e| e.to_string())
+}
+struct HelperTransport<'a> {
+    target: &'a str,
+    config: Option<&'a str>,
+    lease: &'a SshLease,
+}
+impl remote_helper::Transport for HelperTransport<'_> {
+    fn command(&self, script: &str) -> anyhow::Result<Vec<u8>> {
+        let mut command = super::transport::ssh_base(self.config);
+        self.lease
+            .configure(&mut command, self.target, self.config)
+            .map_err(anyhow::Error::msg)?;
+        command.arg("-T").arg(self.target).arg(script);
+        run_helper_ssh(command, None)
     }
-    if let Some(path) = config_path {
-        command.args(["--config", path]);
+    fn upload_independent(&self, source: &Path, destination: &str) -> anyhow::Result<()> {
+        let file = File::open(source)?;
+        let mut command = super::transport::ssh_base(self.config);
+        command
+            .args(["-T", "-o", "ControlMaster=no", "-o", "ControlPath=none"])
+            .arg(self.target)
+            .arg(format!("cat > {destination}"));
+        run_helper_ssh(command, Some(file)).map(|_| ())
     }
-    let output = command.output().map_err(|error| error.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).trim().to_owned());
+}
+
+/// Bound both execution time and diagnostic memory. Kill/reap before joining
+/// pipe workers on every failure, including failure to read the local artifact.
+fn run_helper_ssh(
+    mut command: std::process::Command,
+    input: Option<File>,
+) -> anyhow::Result<Vec<u8>> {
+    use std::{
+        io::Write,
+        process::Stdio,
+        thread,
+        time::{Duration, Instant},
+    };
+    #[cfg(windows)]
+    crate::windows::ensure_process_job().map_err(anyhow::Error::msg)?;
+    let mut child = command
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn_owned()?;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    let stopped = Arc::new(AtomicBool::new(false));
+    let setup = (|| -> Result<(), String> {
+        crate::pipe::nonblocking(crate::pipe::handle(child.stdout.as_ref().unwrap()))?;
+        crate::pipe::nonblocking(crate::pipe::handle(child.stderr.as_ref().unwrap()))?;
+        if let Some(stdin) = &child.stdin {
+            crate::pipe::nonblocking(crate::pipe::handle(stdin))?;
+        }
+        Ok(())
+    })();
+    if let Err(error) = setup {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(anyhow::Error::msg(error));
     }
-    serde_json::from_slice(&output.stdout).map_err(|error| error.to_string())
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        let stopped = Arc::clone(&stopped);
+        thread::spawn(move || -> std::io::Result<Vec<u8>> {
+            let mut kept = Vec::new();
+            let mut bytes = [0u8; 8192];
+            let mut oversized = false;
+            loop {
+                let n = match pipe.read(&mut bytes) {
+                    Ok(0) => break,
+                    Ok(n) => n,
+                    Err(e) if crate::pipe::would_block(&e) => {
+                        if stopped.load(Ordering::Acquire) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(10));
+                        continue;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(e),
+                };
+                let room = (64usize * 1024).saturating_sub(kept.len());
+                kept.extend_from_slice(&bytes[..n.min(room)]);
+                oversized |= n > room;
+            }
+            if oversized {
+                return Err(std::io::Error::other("SSH response exceeded 64 KiB"));
+            }
+            Ok(kept)
+        })
+    };
+    let stdout = drain(Box::new(child.stdout.take().unwrap()));
+    let stderr = drain(Box::new(child.stderr.take().unwrap()));
+    let upload = input.map(|mut file| {
+        let mut stdin = child.stdin.take().unwrap();
+        let stopped = Arc::clone(&stopped);
+        thread::spawn(move || -> std::io::Result<()> {
+            let mut bytes = [0u8; 64 * 1024];
+            loop {
+                if stopped.load(Ordering::Acquire) {
+                    return Err(std::io::Error::other("helper upload was interrupted"));
+                }
+                let n = file.read(&mut bytes)?;
+                if n == 0 {
+                    return stdin.flush();
+                }
+                let mut offset = 0;
+                while offset < n {
+                    if stopped.load(Ordering::Acquire) {
+                        return Err(std::io::Error::other("helper upload was interrupted"));
+                    }
+                    match stdin.write(&bytes[offset..n]) {
+                        #[cfg(windows)]
+                        Ok(0) => thread::sleep(Duration::from_millis(10)),
+                        #[cfg(unix)]
+                        Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                        Ok(written) => offset += written,
+                        Err(e) if crate::pipe::would_block(&e) => {
+                            thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+        })
+    });
+    let deadline = Instant::now() + Duration::from_secs(120);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break Ok(status),
+            Err(error) => break Err(anyhow::Error::from(error)),
+            _ => {}
+        }
+        if Instant::now() >= deadline {
+            break Err(anyhow::anyhow!("remote helper operation timed out"));
+        }
+        thread::sleep(Duration::from_millis(20));
+    };
+    if status.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    stopped.store(true, Ordering::Release);
+    // Completed SSH owns all three pipe endpoints; bounded drains never block
+    // the child by leaving a full output pipe unread.
+    let out = stdout
+        .join()
+        .map_err(|_| anyhow::anyhow!("SSH stdout reader panicked"))?;
+    let err = stderr
+        .join()
+        .map_err(|_| anyhow::anyhow!("SSH stderr reader panicked"))?;
+    let uploaded = upload
+        .map(|w| {
+            w.join()
+                .map_err(|_| anyhow::anyhow!("SSH upload writer panicked"))
+        })
+        .transpose()?;
+    let status = status?;
+    let err = err?;
+    if !status.success() {
+        anyhow::bail!(
+            "remote command failed ({status}): {}",
+            String::from_utf8_lossy(&err).trim()
+        );
+    }
+    if let Some(result) = uploaded {
+        result?;
+    }
+    Ok(out?)
 }
 
 /// Where the helper for a host comes from.
@@ -228,6 +397,12 @@ fn helper_source(probe: &serde_json::Value) -> Result<HelperSource, String> {
     if helper_target(DESKTOP_OS, std::env::consts::ARCH).as_ref() == Ok(&target) {
         return host_helper_path().map(HelperSource::File);
     }
+    if cfg!(all(windows, debug_assertions)) {
+        return Err(format!(
+            "development helper required: set {} to a helper built from this source revision",
+            override_variable(&target)
+        ));
+    }
     Ok(HelperSource::Release(target))
 }
 
@@ -242,8 +417,10 @@ pub(super) fn override_variable(target: &str) -> String {
 /// This desktop's `uname -s`.
 const DESKTOP_OS: &str = if cfg!(target_os = "macos") {
     "Darwin"
-} else {
+} else if cfg!(target_os = "linux") {
     "Linux"
+} else {
+    "Windows"
 };
 
 /// The helper build a host needs, e.g. `macos-aarch64`, or why that host is
@@ -310,6 +487,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(all(windows, debug_assertions)))]
     fn a_host_of_another_kind_gets_the_helper_this_release_publishes() {
         let (os, architecture, target) = if cfg!(target_os = "macos") {
             ("Linux", "x86_64", "linux-x86_64")

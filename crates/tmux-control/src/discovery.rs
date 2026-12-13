@@ -1,4 +1,6 @@
-use std::process::{Command, Output};
+#[cfg(unix)]
+use std::process::Command;
+use std::process::Output;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -74,6 +76,7 @@ pub struct TmuxSnapshot {
 
 #[derive(Debug, Error)]
 pub enum DiscoverError {
+    #[cfg(unix)]
     #[error(transparent)]
     Executable(#[from] crate::TmuxExecutableError),
     #[error("failed to run tmux: {0}")]
@@ -84,6 +87,7 @@ pub enum DiscoverError {
     InvalidRecord { kind: &'static str, record: String },
 }
 
+#[cfg(unix)]
 pub fn discover() -> Result<TmuxSnapshot, DiscoverError> {
     let executable = crate::tmux_executable()?;
     discover_with(|args| Command::new(&executable).args(args).output())
@@ -93,6 +97,7 @@ pub fn discover() -> Result<TmuxSnapshot, DiscoverError> {
 ///
 /// This is used by isolated integration tests now and by saved host profiles
 /// once alternate-server selection is introduced.
+#[cfg(unix)]
 pub fn discover_with_socket_name(socket_name: &str) -> Result<TmuxSnapshot, DiscoverError> {
     if socket_name.is_empty() || socket_name.bytes().any(|byte| byte == 0) {
         return Err(DiscoverError::Command(
@@ -385,7 +390,10 @@ fn parse_pane(line: &str) -> Result<Pane, DiscoverError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::os::unix::process::ExitStatusExt;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt;
     use std::time::{Duration, Instant};
 
     fn batched_output(sessions: &[&str], windows: &[&str], panes: &[&str]) -> Vec<u8> {
@@ -551,6 +559,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_locked_window_publishes_no_pane_title() {
         let socket = format!("ade-discovery-lock-{}", std::process::id());
         let tmux = |arguments: &[&str]| {

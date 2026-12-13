@@ -114,8 +114,12 @@ pub async fn read_native_terminal_clipboard() -> Result<Option<Value>, String> {
             .await
             .map_err(|error| format!("native clipboard worker failed: {error}"))?
     }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    Ok(None)
+    #[cfg(windows)]
+    {
+        crate::platform::spawn_blocking(read_windows_clipboard)
+            .await
+            .map_err(|e| format!("native clipboard worker failed: {e}"))?
+    }
 }
 
 /// How long a Wayland paste waits for the app that owns the clipboard to hand
@@ -428,7 +432,7 @@ fn macos_clipboard_png(
 }
 
 /// What a paste takes from the clipboard once copied files are ruled out.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 #[derive(Debug, PartialEq, Eq)]
 enum Paste {
     /// PNG bytes, ready to stage.
@@ -441,7 +445,7 @@ enum Paste {
 /// thing the user copied. HTML and RTFD are deliberately absent: a browser's
 /// Copy Image writes an `<img>` tag as HTML next to the picture, and Safari's
 /// writes RTFD with the image's URL as plain text.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 const DOCUMENT_FORMATS: [&str; 6] = [
     "public.rtf",
     "com.adobe.pdf",
@@ -461,7 +465,7 @@ const DOCUMENT_FORMATS: [&str; 6] = [
 ///
 /// `read_image` yields the image as PNG and `read_text` the plain text. Each
 /// is called at most once, and only when the choice needs it.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 fn choose_paste(
     formats: impl IntoIterator<Item = impl AsRef<str>>,
     read_image: impl FnOnce() -> Result<Option<Vec<u8>>, String>,
@@ -493,7 +497,7 @@ fn choose_paste(
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 fn paste_payload(paste: Option<Paste>) -> Result<Option<Value>, String> {
     match paste {
         Some(Paste::Image(png)) => {
@@ -548,7 +552,7 @@ fn file_path_url(raw: &str) -> Option<String> {
 /// Bound a native clipboard text read to the same size the host accepts for a
 /// single terminal input request, so an oversized paste is refused with a
 /// message here instead of being rejected further down the bridge.
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows, test))]
 fn native_clipboard_text(text: String) -> Result<Option<Value>, String> {
     if text.is_empty() {
         return Ok(None);
@@ -900,5 +904,107 @@ mod tests {
             assert_eq!(file_path_url("https://example.test/x"), None);
             assert_eq!(file_path_url("file:///tmp/a\nb"), None);
         }
+    }
+}
+
+#[cfg(windows)]
+fn read_windows_clipboard() -> Result<Option<Value>, String> {
+    use clipboard_rs::{Clipboard, ContentFormat, common::RustImage};
+    with_clipboard(|clipboard| {
+        if clipboard.has(ContentFormat::Files) {
+            let paths = clipboard.get_files().map_err(|e| e.to_string())?;
+            let paths = paths
+                .iter()
+                .map(|path| windows_file_uri(path))
+                .collect::<Result<Vec<_>, _>>()?;
+            if !paths.is_empty() {
+                return Ok(Some(serde_json::json!({"kind":"files","uris":paths})));
+            }
+        }
+        let formats = clipboard.available_formats().map_err(|e| e.to_string())?;
+        let formats: Vec<_> = formats
+            .into_iter()
+            .map(|s| {
+                if s.eq_ignore_ascii_case("Rich Text Format") {
+                    "text/rtf".to_owned()
+                } else {
+                    s
+                }
+            })
+            .collect();
+        let paste = choose_paste(
+            &formats,
+            || {
+                if !clipboard.has(ContentFormat::Image) {
+                    return Ok(None);
+                }
+                let image = clipboard.get_image().map_err(|e| e.to_string())?;
+                image
+                    .to_png()
+                    .map(|png| Some(png.get_bytes().to_vec()))
+                    .map_err(|e| e.to_string())
+            },
+            || {
+                if clipboard.has(ContentFormat::Text) {
+                    clipboard.get_text().map(Some).map_err(|e| e.to_string())
+                } else {
+                    Ok(None)
+                }
+            },
+        )?;
+        paste_payload(paste)
+    })
+}
+
+#[cfg(any(windows, test))]
+fn windows_file_uri(path: &str) -> Result<String, String> {
+    let path = path.replace('\\', "/");
+    let path = if let Some(unc) = path.strip_prefix("//?/UNC/") {
+        format!("//{unc}")
+    } else {
+        path.strip_prefix("//?/").unwrap_or(&path).to_owned()
+    };
+    if path.contains('\0')
+        || !(path.starts_with("//")
+            || (path.as_bytes().get(1) == Some(&b':')
+                && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                && path.as_bytes().get(2) == Some(&b'/')))
+    {
+        return Err("clipboard file is not an absolute Windows path".into());
+    }
+    let prefix = if path.starts_with("//") {
+        "file:"
+    } else {
+        "file:///"
+    };
+    let mut encoded = String::from(prefix);
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/:".contains(&byte) {
+            encoded.push(byte as char);
+        } else {
+            use std::fmt::Write;
+            write!(&mut encoded, "%{byte:02X}").unwrap();
+        }
+    }
+    Ok(encoded)
+}
+#[cfg(test)]
+mod windows_uri_tests {
+    use super::*;
+    #[test]
+    fn encodes_drive_unc_and_reserved_uri_characters() {
+        assert_eq!(
+            windows_file_uri(r"C:\notes\a b#%.txt").unwrap(),
+            "file:///C:/notes/a%20b%23%25.txt"
+        );
+        assert_eq!(
+            windows_file_uri(r"\\server\share\file.txt").unwrap(),
+            "file://server/share/file.txt"
+        );
+        assert_eq!(
+            windows_file_uri(r"\\?\C:\notes\a.txt").unwrap(),
+            "file:///C:/notes/a.txt"
+        );
+        assert!(windows_file_uri("relative.txt").is_err());
     }
 }

@@ -1,8 +1,9 @@
 use super::*;
+#[cfg(unix)]
+use std::os::fd::FromRawFd;
 use std::{
     fs::File,
     io::Cursor,
-    os::fd::FromRawFd,
     sync::{Arc, Mutex, mpsc},
     thread,
 };
@@ -182,6 +183,7 @@ fn stable_connection_resets_the_backoff_run() {
 
 const TEST_EPOCH: u64 = 7;
 
+#[cfg(unix)]
 fn os_pipe() -> (File, File) {
     let mut fds = [0; 2];
     // SAFETY: pipe initializes both descriptors on success.

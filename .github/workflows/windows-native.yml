@@ -1,0 +1,129 @@
+# Windows backend tests run on every relevant PR. Full desktop linking and
+# native GUI acceptance remain separate checks.
+name: windows-native
+
+on:
+  push:
+    branches: ['build/windows-native-*']
+  pull_request:
+    paths:
+      - 'crates/tmux-control/**'
+      - 'crates/desktop-core/**'
+      - 'crates/remote-helper/**'
+      - 'apps/desktop-gpui/**'
+      - 'apps/host/src/remote_helper.rs'
+      - 'release/windows/native/**'
+      - 'tests/release/test-windows-native.ps1'
+      - '.github/workflows/windows-native.yml'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'rust-toolchain.toml'
+  workflow_dispatch:
+    inputs:
+      desktop:
+        description: 'Link a Release EXE in addition to the native backend tests'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-native-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  portable:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-native-portable
+      - name: Development script contracts
+        shell: pwsh
+        run: ./tests/release/test-windows-native.ps1
+      - name: Protocol, layout and replay tests on Windows
+        run: cargo test --locked -p tmux-control --all-targets --target x86_64-pc-windows-msvc
+
+  backend:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-native-backend
+      - name: Native SSH pipes, file publication, state and helper tests
+        run: cargo test --locked -p desktop-core -p remote-helper --lib --target x86_64-pc-windows-msvc
+
+  desktop:
+    needs: [portable, backend]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain
+      - name: Enter the x64 MSVC developer environment
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vs) { throw 'Visual Studio C++ tools are missing.' }
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          # Export only environment additions/changes made by the developer shell.
+          # This step itself does not build, so the following step sees the SDK too.
+          foreach ($name in @('PATH', 'INCLUDE', 'LIB', 'LIBPATH', 'VCINSTALLDIR', 'VSINSTALLDIR', 'WindowsSdkDir', 'WindowsSDKVersion')) {
+            $value = [Environment]::GetEnvironmentVariable($name)
+            if ($value) { "$name=$value" >> $env:GITHUB_ENV }
+          }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-native-desktop
+          workspaces: '. -> tmp/windows-native/target'
+      - name: Check the complete native desktop
+        if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.desktop)
+        shell: pwsh
+        run: ./release/windows/native/dev.ps1 -Action Check
+      - name: Build the native desktop
+        id: build
+        if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.desktop)
+        shell: pwsh
+        run: ./release/windows/native/dev.ps1 -Action Build -Configuration Release
+      - name: Collect the verified development executable
+        if: steps.build.outcome == 'success'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          . ./release/windows/native/common.ps1
+          $records = @(Get-ChildItem tmp/windows-native/runs -Recurse -Filter BUILD.json)
+          if ($records.Count -ne 1) { throw 'Expected exactly one successful build record from this checkout.' }
+          $record = Get-Content -LiteralPath $records[0].FullName -Raw | ConvertFrom-Json
+          if ($record.revision -ne $env:GITHUB_SHA -or $record.dirty) { throw 'Build record does not match the clean workflow checkout.' }
+          Assert-WindowsExecutable $record.executable
+          $digest = (Get-FileHash -LiteralPath $record.executable -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -ne $record.sha256) { throw 'Executable digest does not match the build record.' }
+          $artifact = Join-Path $env:RUNNER_TEMP 'muxflow-windows-native'
+          $null = New-Item -ItemType Directory -Path $artifact
+          Copy-Item -LiteralPath $record.executable -Destination (Join-Path $artifact 'muxflow-gpui.exe')
+          Copy-Item -LiteralPath $records[0].FullName -Destination (Join-Path $artifact 'BUILD.json')
+          "$digest  muxflow-gpui.exe" | Set-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS') -Encoding ascii
+          Copy-Item -LiteralPath release/windows/native/README.txt -Destination $artifact
+      - name: Upload the development executable
+        if: steps.build.outcome == 'success'
+        uses: actions/upload-artifact@v4
+        with:
+          name: muxflow-windows-native-x86_64-${{ github.sha }}
+          path: ${{ runner.temp }}/muxflow-windows-native/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Retain compiler diagnostics, including failed builds
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-build-evidence
+          path: tmp/windows-native/runs/
+          if-no-files-found: warn

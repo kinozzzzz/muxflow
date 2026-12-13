@@ -288,7 +288,11 @@ impl ConnectionController {
             app_state_recovery,
             links: HostLinksState::default(),
             connection: ConnectionSpec::Local,
-            connection_mode: ConnectionMode::Local,
+            connection_mode: if cfg!(windows) {
+                ConnectionMode::Ssh
+            } else {
+                ConnectionMode::Local
+            },
             ssh_target: String::new(),
             ssh_config_path: String::new(),
             profiles: Vec::new(),
@@ -362,6 +366,11 @@ impl ConnectionController {
                 }
             }
             Err(error) => self.set_status(error, cx),
+        }
+        #[cfg(windows)]
+        if self.profiles.is_empty() {
+            self.connection_mode = ConnectionMode::Ssh;
+            self.set_status("Add an SSH host to get started.".into(), cx);
         }
         self.profiles_hydrated = true;
         self.settle(cx);
@@ -517,7 +526,7 @@ impl ConnectionController {
                 ConnectionSpec::Local => None,
                 ConnectionSpec::Ssh { target, .. } => Some(target.clone()),
             })
-            .unwrap_or_else(|| "Local".to_owned())
+            .unwrap_or_else(|| if cfg!(windows) { "No host" } else { "Local" }.to_owned())
     }
 
     /// What `App.tsx` calls `hostLabel`, which the one-time agent setup names the host
@@ -601,6 +610,14 @@ impl ConnectionController {
     /// on a fresh bridge. The connection moves first: the reset, the cleared
     /// selection and the new epoch all land on the host being connected to.
     pub fn connect(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.connection_mode == ConnectionMode::Local {
+            self.set_status(
+                "Add an SSH host to connect to tmux on Linux or macOS.".into(),
+                cx,
+            );
+            return;
+        }
         let edited = self.is_editing_saved_ssh_host();
         let (profile, status) = match self.connection_mode {
             ConnectionMode::Local => (self.local_profile(), "Discovering local tmux…".to_owned()),
@@ -881,11 +898,17 @@ impl ConnectionController {
         }];
         self.profile_recovery = None;
         self.reset_active_host();
+        #[cfg(windows)]
+        self.profiles.clear();
         self.connection = ConnectionSpec::Local;
-        self.connection_mode = ConnectionMode::Local;
+        self.connection_mode = if cfg!(windows) {
+            ConnectionMode::Ssh
+        } else {
+            ConnectionMode::Local
+        };
         self.bump_active_epoch();
         self.set_status(
-            "Recovered host profiles were reset to Local; the invalid original remains preserved."
+            if cfg!(windows) { "Host profiles were reset; add an SSH host. The invalid original remains preserved." } else { "Recovered host profiles were reset to Local; the invalid original remains preserved." }
                 .to_owned(),
             cx,
         );

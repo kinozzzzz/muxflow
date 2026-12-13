@@ -464,6 +464,8 @@ pub fn shown_host_profiles(
             },
         );
     }
+    #[cfg(windows)]
+    shown.retain(|host| matches!(host.connection, ConnectionSpec::Ssh { .. }));
     shown
 }
 

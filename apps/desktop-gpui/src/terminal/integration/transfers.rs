@@ -107,12 +107,22 @@ pub fn parse_file_uri_list(value: &str) -> Result<Vec<String>, String> {
         else {
             return Err("Only local file URIs can be pasted into a terminal.".into());
         };
+        #[cfg(windows)]
+        let mut unc_host = None;
         let path = match rest.strip_prefix("//") {
             Some(authority) => {
                 let slash = authority.find('/').unwrap_or(authority.len());
                 let host = &authority[..slash];
                 if !host.is_empty() && !host.eq_ignore_ascii_case("localhost") {
+                    #[cfg(not(windows))]
                     return Err("Only local file URIs can be pasted into a terminal.".into());
+                    #[cfg(windows)]
+                    {
+                        if host.contains(['@', ':', '\\', '%', '?', '#']) {
+                            return Err("Invalid UNC host in clipboard URI.".into());
+                        }
+                        unc_host = Some(host);
+                    }
                 }
                 &authority[slash..]
             }
@@ -123,7 +133,29 @@ pub fn parse_file_uri_list(value: &str) -> Result<Vec<String>, String> {
         if !path.starts_with('/') {
             return Err("The clipboard file list contains an invalid URI.".into());
         }
-        paths.push(percent_decode(path)?);
+        let decoded = percent_decode(path)?;
+        if decoded.contains('\0') {
+            return Err("The clipboard file path contains NUL.".into());
+        }
+        #[cfg(windows)]
+        let decoded = if let Some(host) = unc_host {
+            format!("//{host}{decoded}")
+        } else {
+            let local = decoded.strip_prefix('/').unwrap_or(&decoded);
+            if local.as_bytes().get(1) != Some(&b':')
+                || !local
+                    .as_bytes()
+                    .first()
+                    .is_some_and(u8::is_ascii_alphabetic)
+                || local.as_bytes().get(2) != Some(&b'/')
+            {
+                return Err(
+                    "The clipboard file URI must contain an absolute Windows drive path.".into(),
+                );
+            }
+            local.to_owned()
+        };
+        paths.push(decoded);
     }
     Ok(paths)
 }
@@ -610,6 +642,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn reads_local_file_uris_and_refuses_anything_else() {
         assert_eq!(
             parse_file_uri_list("# comment\r\nfile:///tmp/a%20b.txt\nfile://localhost/x\n\n")
@@ -624,6 +657,27 @@ mod tests {
         assert!(parse_file_uri_list("https://example.com/a").is_err());
         assert!(parse_file_uri_list("file:///bad%zz").is_err());
         assert!(parse_file_uri_list("file:///bad%ff").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn reads_windows_drive_and_unc_file_uris() {
+        assert_eq!(
+            parse_file_uri_list(
+                "file:///C:/%E4%B8%AD%E6%96%87/a%20b.txt\nfile://server/share/a.txt"
+            )
+            .unwrap(),
+            ["C:/中文/a b.txt", "//server/share/a.txt"]
+        );
+        for invalid in [
+            "file:///tmp/a",
+            "file:///C:/bad%00name",
+            "file://user@server/share/a",
+            "https://example.com/a",
+            "file:///C:/bad%zz",
+        ] {
+            assert!(parse_file_uri_list(invalid).is_err(), "{invalid}");
+        }
     }
 
     #[test]

@@ -10,10 +10,13 @@
 //! Nothing here is persisted. Forwards live exactly as long as this process:
 //! see [`GUARD_SCRIPT`] for how that holds even through `kill -9`.
 
+use super::transport::SpawnOwned;
+#[cfg(unix)]
+use std::process::ChildStdin;
 use std::{
     collections::VecDeque,
     io::{BufRead, BufReader, Read},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -60,6 +63,7 @@ const DIAGNOSTIC_LINE_CHARS: usize = 300;
 /// keeps the pipe it inherited, while the shell's job notices — macOS `sh`
 /// reports the killed watcher as "Terminated: 15" — never reach the error a
 /// failed forward shows.
+#[cfg(unix)]
 const GUARD_SCRIPT: &str = r#"exec 3<&0
 "$@" </dev/null 3<&- &
 forward=$!
@@ -101,7 +105,18 @@ struct Entry {
     id: u64,
     forward: PortForward,
     /// The guard pipe. Dropping it ends the forward.
-    guard: Option<ChildStdin>,
+    guard: Option<ForwardGuard>,
+}
+
+#[cfg(unix)]
+type ForwardGuard = ChildStdin;
+#[cfg(windows)]
+struct ForwardGuard(crate::windows::ProcessHandle);
+#[cfg(windows)]
+impl Drop for ForwardGuard {
+    fn drop(&mut self) {
+        self.0.terminate();
+    }
 }
 
 type Notify = Arc<dyn Fn(&str) + Send + Sync>;
@@ -158,13 +173,25 @@ impl Registry {
                 "local port {local_port} is already used by another forward"
             ));
         }
+        #[cfg(windows)]
+        crate::windows::ensure_process_job()?;
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .spawn()
+            .spawn_owned()
             .map_err(|error| format!("failed to start ssh: {error}"))?;
+        #[cfg(unix)]
         let guard = child.stdin.take();
+        #[cfg(windows)]
+        let guard = match crate::windows::ProcessHandle::open(child.id()) {
+            Ok(handle) => Some(ForwardGuard(handle)),
+            Err(error) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(error);
+            }
+        };
         let stderr = child.stderr.take().expect("stderr is piped");
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         entries.push(Entry {
@@ -345,6 +372,7 @@ fn forward_command(
     guarded(&ssh)
 }
 
+#[cfg(unix)]
 fn guarded(inner: &Command) -> Command {
     let mut command = Command::new("sh");
     command
@@ -353,6 +381,16 @@ fn guarded(inner: &Command) -> Command {
         .arg("muxflow-port-forward")
         .arg(inner.get_program())
         .args(inner.get_args());
+    command
+}
+
+#[cfg(windows)]
+fn guarded(inner: &Command) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut command = Command::new(inner.get_program());
+    command
+        .args(inner.get_args())
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW);
     command
 }
 
@@ -499,6 +537,6 @@ pub async fn ports_detect(connection: ConnectionSpec) -> Result<Vec<DetectedPort
         .map_err(|error| format!("port detection task failed: {error}"))?
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "ports/tests.rs"]
 mod tests;

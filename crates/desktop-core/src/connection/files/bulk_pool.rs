@@ -1,6 +1,7 @@
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::{
     io::BufReader,
-    os::fd::AsRawFd,
     process::{Child, ChildStdin, ChildStdout},
     sync::{Arc, Condvar, Mutex, OnceLock},
     thread,
@@ -257,13 +258,32 @@ impl Bridge {
         if !matches!(self.child.try_wait(), Ok(None)) {
             return false;
         }
-        let mut poll = libc::pollfd {
-            fd: self.reader.get_ref().as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let ready = unsafe { libc::poll(&mut poll, 1, 0) };
-        ready == 0 && poll.revents == 0
+        #[cfg(unix)]
+        {
+            let mut poll = libc::pollfd {
+                fd: self.reader.get_ref().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let ready = unsafe { libc::poll(&mut poll, 1, 0) };
+            ready == 0 && poll.revents == 0
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsRawHandle;
+            let mut available = 0;
+            let ok = unsafe {
+                windows_sys::Win32::System::Pipes::PeekNamedPipe(
+                    self.reader.get_ref().as_raw_handle(),
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    &mut available,
+                    std::ptr::null_mut(),
+                )
+            };
+            ok != 0 && available == 0
+        }
     }
 }
 
@@ -622,6 +642,7 @@ pub(crate) fn close_pooled_bulk_bridges(client_scope: uuid::Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::process::{Command, Stdio};
 
     fn key(identity: &str, epoch: u64) -> BulkKey {
@@ -782,6 +803,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn cancelled_verifying_request_can_acquire_an_authoritative_bulk_lease() {
         let client = Arc::new(crate::connection::TerminalClient::new());
         client
@@ -860,6 +882,7 @@ mod tests {
 
     /// A helper that answers one ServerHello and then goes quiet, like a real
     /// idle bulk bridge: silent, alive, and holding its stream open.
+    #[cfg(unix)]
     fn hello_spawn(
         identity: &str,
         epoch: u64,
@@ -900,6 +923,7 @@ mod tests {
     /// showed was false: the first lease of a session reuses a pooled bridge
     /// instead of paying for a spawn and a handshake.
     #[test]
+    #[cfg(unix)]
     fn a_prewarmed_connection_hands_the_first_lease_a_reused_bridge() {
         let _guard = super::super::scheduler::engine_test_lock();
         let client = settled_client("prewarm-a", 11);
@@ -934,6 +958,7 @@ mod tests {
 
     /// The pool floor is one *per connection*, not one per pre-warm call.
     #[test]
+    #[cfg(unix)]
     fn a_second_prewarm_does_not_open_a_second_bridge() {
         let _guard = super::super::scheduler::engine_test_lock();
         let client = settled_client("prewarm-b", 12);
@@ -994,6 +1019,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn authoritative_acquisition_cannot_outlive_a_deadline_that_precedes_spawn() {
         let client = Arc::new(crate::connection::TerminalClient::new());
         client

@@ -31,18 +31,14 @@ fn open_in_browser(url: &str) -> Result<(), String> {
     Err("macOS refused to open the link".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn open_in_browser(url: &str) -> Result<(), String> {
-    use std::process::{Command, Stdio};
+    crate::linux_opener::open_url(url)
+}
 
-    Command::new("xdg-open")
-        .arg(url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|error| format!("could not open external link: {error}"))?;
-    Ok(())
+#[cfg(windows)]
+fn open_in_browser(url: &str) -> Result<(), String> {
+    crate::windows::shell_open(std::ffi::OsStr::new(url))
 }
 
 fn validate_external_url(url: &str) -> Result<(), String> {

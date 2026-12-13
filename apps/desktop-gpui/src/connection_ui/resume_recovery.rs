@@ -128,6 +128,7 @@ impl ResumeDedupe {
 
 /// Milliseconds on a clock that keeps counting through a suspend, which
 /// `Instant` does not on Linux.
+#[cfg(unix)]
 pub fn suspend_aware_now_ms() -> u64 {
     #[cfg(target_os = "linux")]
     const CLOCK: libc::clockid_t = libc::CLOCK_BOOTTIME;
@@ -148,6 +149,7 @@ pub fn suspend_aware_now_ms() -> u64 {
 /// Replaces the browser's `navigator.onLine`: an interface that is up, running,
 /// not loopback and has an address. A failed query reads as online, like the
 /// browser's own default.
+#[cfg(unix)]
 pub fn network_online() -> bool {
     let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
     // SAFETY: `head` is a valid out pointer; a zero return hands us a list we
@@ -260,4 +262,13 @@ mod tests {
         assert!(first > 0);
         assert!(suspend_aware_now_ms() >= first);
     }
+}
+
+#[cfg(windows)]
+pub fn suspend_aware_now_ms() -> u64 {
+    desktop_core::windows::boot_time().as_millis() as u64
+}
+#[cfg(windows)]
+pub fn network_online() -> bool {
+    desktop_core::windows::network_online()
 }

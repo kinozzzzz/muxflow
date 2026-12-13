@@ -1,0 +1,51 @@
+name: windows-wsl-test-package
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free hosted-runner disk space for GPUI
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install Linux build and smoke-test dependencies
+        run: >-
+          .github/scripts/apt-install.sh pkg-config libxkbcommon-x11-dev
+          libwayland-dev libasound2-dev libfontconfig-dev libvulkan1
+          mesa-vulkan-drivers xvfb xauth x11-utils imagemagick dbus-x11 tmux
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - uses: taiki-e/install-action@86f7a0ffb25f40114606501a311ebcfaf882ea32
+        with:
+          tool: cargo-about@0.9.3
+      - name: Build this checkout and bundle the Windows entry points
+        shell: bash
+        run: |
+          set -o pipefail
+          bash release/windows/build-test-package.sh | tee "$RUNNER_TEMP/wsl-build.log"
+          bundle=$(sed -n 's/^WSL_TEST_BUNDLE=//p' "$RUNNER_TEMP/wsl-build.log" | tail -n1)
+          test -d "$bundle"
+          echo "WSL_TEST_BUNDLE=$bundle" >> "$GITHUB_ENV"
+      - name: Verify Linux package and real window rendering
+        shell: bash
+        run: |
+          package=("$WSL_TEST_BUNDLE"/*.tar.gz)
+          bash release/linux/verify-package.sh "${package[0]}"
+          MUXFLOW_NATIVE_SMOKE_ARTIFACT_DIR="$WSL_TEST_BUNDLE/linux-window-evidence" \
+            bash tests/release/native-window-smoke.sh "${package[0]}"
+      # Linux rendering is useful evidence, but never a Windows/WSLg pass.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muxflow-wsl-test-${{ github.sha }}
+          path: ${{ env.WSL_TEST_BUNDLE }}
+          if-no-files-found: error
+          retention-days: 14

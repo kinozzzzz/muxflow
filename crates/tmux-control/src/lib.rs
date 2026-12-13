@@ -2,9 +2,14 @@
 //!
 //! This crate deliberately does not decode terminal output as UTF-8. tmux control
 //! mode is a byte protocol and the renderer is responsible for terminal decoding.
+//!
+//! Protocol parsing, snapshots, layout and replay also build on Windows. Local
+//! executable discovery and spawning tmux are available only on Unix; a native
+//! Windows desktop receives snapshots from its remote Unix host.
 
 mod control;
 mod discovery;
+#[cfg(unix)]
 mod executable;
 mod input;
 mod layout;
@@ -15,9 +20,12 @@ pub use control::{
     unescape_output,
 };
 pub use discovery::{
-    BatchedDiscovery, Pane, Session, TmuxSnapshot, Window, batched_discovery_args, discover,
-    discover_with, discover_with_socket_name, parse_batched_discovery,
+    BatchedDiscovery, Pane, Session, TmuxSnapshot, Window, batched_discovery_args, discover_with,
+    parse_batched_discovery,
 };
+#[cfg(unix)]
+pub use discovery::{discover, discover_with_socket_name};
+#[cfg(unix)]
 pub use executable::{
     ExecutableError, TmuxExecutableError, resolve_executable, tmux_command, tmux_executable,
 };

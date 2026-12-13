@@ -1,3 +1,5 @@
+For Windows, see [Windows with WSL2/WSLg](./windows.md).
+
 # Linux setup
 
 ## Supported environment

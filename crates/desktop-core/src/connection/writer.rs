@@ -1,6 +1,6 @@
+use crate::pipe::{AsPipe, PipeHandle};
 use std::{
     io::Write,
-    os::fd::{AsRawFd, RawFd},
     process::ChildStdin,
     sync::{
         Arc,
@@ -135,17 +135,17 @@ impl ControlWriterHandle {
         Self::start_with_epoch(stdin, name, input_epoch)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn start_with<W>(writer: W, name: &str) -> Result<Self, String>
     where
-        W: Write + AsRawFd + Send + 'static,
+        W: Write + AsPipe + Send + 'static,
     {
         Self::start_with_epoch(writer, name, 0)
     }
 
     fn start_with_epoch<W>(writer: W, name: &str, input_epoch: u64) -> Result<Self, String>
     where
-        W: Write + AsRawFd + Send + 'static,
+        W: Write + AsPipe + Send + 'static,
     {
         let (sender, receiver) = mpsc::sync_channel(CONTROL_WRITE_QUEUE);
         let closed = Arc::new(AtomicBool::new(false));
@@ -274,9 +274,9 @@ fn run_control_writer<W>(
     closed: Arc<AtomicBool>,
     depth: ControlQueueDepth,
 ) where
-    W: Write + AsRawFd,
+    W: Write + AsPipe,
 {
-    let fd = writer.as_raw_fd();
+    let fd = crate::pipe::handle(&writer);
     let setup = set_nonblocking(fd);
     while let Ok(command) = receiver.recv() {
         let measurement = depth.dequeued(command.measurement);
@@ -309,22 +309,13 @@ fn run_control_writer<W>(
     closed.store(true, Ordering::Release);
 }
 
-fn set_nonblocking(fd: RawFd) -> Result<(), String> {
-    // SAFETY: fcntl receives a live descriptor and does not retain it.
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    // SAFETY: same live descriptor and the retrieved flags plus O_NONBLOCK.
-    if unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-    Ok(())
+fn set_nonblocking(fd: PipeHandle) -> Result<(), String> {
+    crate::pipe::nonblocking(fd)
 }
 
 fn write_until(
     writer: &mut impl Write,
-    fd: RawFd,
+    fd: PipeHandle,
     bytes: &[u8],
     deadline: Instant,
     closed: &AtomicBool,
@@ -338,22 +329,16 @@ fn write_until(
             return Err("host request timed out while writing to the bridge".into());
         }
         match writer.write(&bytes[offset..]) {
+            #[cfg(windows)]
+            Ok(0) => {
+                crate::pipe::wait(fd, true, 10)?;
+            }
+            #[cfg(unix)]
             Ok(0) => return Err("host bridge control pipe closed during write".into()),
             Ok(written) => offset += written,
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                let mut pollfd = libc::pollfd {
-                    fd,
-                    events: libc::POLLOUT,
-                    revents: 0,
-                };
-                // SAFETY: poll receives one initialized pollfd for this call.
-                let result = unsafe { libc::poll(&mut pollfd, 1, 10) };
-                if result < 0
-                    && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
-                {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
+            Err(error) if crate::pipe::would_block(&error) => {
+                crate::pipe::wait(fd, true, 10)?;
             }
             Err(error) => return Err(error.to_string()),
         }
@@ -361,7 +346,7 @@ fn write_until(
     writer.flush().map_err(|error| error.to_string())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{fs::File, os::fd::FromRawFd, sync::Mutex};
@@ -413,8 +398,8 @@ mod tests {
         wrote_prefix: Option<mpsc::SyncSender<()>>,
     }
 
-    impl AsRawFd for PrefixThenBlock {
-        fn as_raw_fd(&self) -> RawFd {
+    impl AsPipe for PrefixThenBlock {
+        fn as_raw_fd(&self) -> PipeHandle {
             self.fd.as_raw_fd()
         }
     }
@@ -497,5 +482,36 @@ mod tests {
         );
         assert_eq!(captured.lock().unwrap().len(), 8);
         drop(read_end);
+    }
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    use crate::connection::transport::SpawnOwned;
+    use std::process::{Command, Stdio};
+    #[test]
+    fn blocked_windows_pipe_obeys_deadline_and_poisoning() {
+        let mut command = Command::new("cmd.exe");
+        command
+            .args(["/d", "/c", "ping -n 30 127.0.0.1 >nul"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = command.spawn_owned().unwrap();
+        let writer =
+            ControlWriterHandle::start(child.stdin.take().unwrap(), "windows-full-pipe", 0)
+                .unwrap();
+        let started = Instant::now();
+        let result = writer.write_bytes_timed(
+            vec![0u8; 8 * 1024 * 1024],
+            started + Duration::from_millis(100),
+        );
+        assert!(result.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        let second = writer.write_bytes_timed(vec![1], Instant::now() + Duration::from_millis(100));
+        assert!(second.is_err());
+        let _ = child.kill();
+        let _ = child.wait();
     }
 }

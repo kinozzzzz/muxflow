@@ -1,8 +1,11 @@
 use crate::platform::EventSink;
+#[cfg(unix)]
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::{
-    fs::{File, OpenOptions},
+    fs::File,
     io::{Read, Seek},
-    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::{Component, Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -52,7 +55,7 @@ impl UploadCollisionPolicy {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SourceIdentity {
     device: u64,
-    inode: u64,
+    inode: u128,
     size: u64,
     modified_seconds: i64,
     modified_nanoseconds: i64,
@@ -471,8 +474,7 @@ fn run_upload(job: &UploadJob) -> TransferResult {
     let (mut source, identity) = if let Some(guard) = &job.source_guard {
         let mut source = guard.try_clone().map_err(|error| error.to_string())?;
         source.rewind().map_err(|error| error.to_string())?;
-        let identity =
-            SourceIdentity::from_metadata(&source.metadata().map_err(|error| error.to_string())?);
+        let identity = SourceIdentity::from_file(&source)?;
         (source, identity)
     } else {
         open_regular_source(&job.source_path)?
@@ -625,8 +627,7 @@ fn stream_upload(
     if offset != job.source_identity.size {
         return Err("upload source shrank during transfer".into());
     }
-    let current =
-        SourceIdentity::from_metadata(&source.metadata().map_err(|error| error.to_string())?);
+    let current = SourceIdentity::from_file(&source)?;
     if current != job.source_identity {
         return Err("upload source changed during transfer".into());
     }
@@ -839,6 +840,7 @@ fn open_regular_source(path: &Path) -> Result<(File, SourceIdentity), String> {
     if !path.is_absolute() {
         return Err("upload source path must be absolute".into());
     }
+    #[cfg(unix)]
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -855,21 +857,44 @@ fn open_regular_source(path: &Path) -> Result<(File, SourceIdentity), String> {
                 path.display()
             )
         })?;
+    #[cfg(windows)]
+    let file = {
+        let directory =
+            crate::windows::Directory::open(path.parent().ok_or("upload has no parent")?)?;
+        directory.open_file(path.file_name().ok_or("upload has no name")?, false)?
+    };
     let metadata = file.metadata().map_err(|error| error.to_string())?;
     if !metadata.is_file() {
         return Err("only regular files may be uploaded".into());
     }
-    Ok((file, SourceIdentity::from_metadata(&metadata)))
+    let identity = SourceIdentity::from_file(&file)?;
+    Ok((file, identity))
 }
 
 impl SourceIdentity {
-    fn from_metadata(metadata: &std::fs::Metadata) -> Self {
-        Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            size: metadata.len(),
-            modified_seconds: metadata.mtime(),
-            modified_nanoseconds: metadata.mtime_nsec(),
+    fn from_file(file: &File) -> Result<Self, String> {
+        let metadata = file.metadata().map_err(|e| e.to_string())?;
+        #[cfg(unix)]
+        {
+            Ok(Self {
+                device: metadata.dev(),
+                inode: u128::from(metadata.ino()),
+                size: metadata.len(),
+                modified_seconds: metadata.mtime(),
+                modified_nanoseconds: metadata.mtime_nsec(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let id = crate::windows::identity(file)?;
+            Ok(Self {
+                device: id.volume,
+                inode: u128::from_le_bytes(id.id),
+                size: metadata.len(),
+                modified_seconds: (metadata.last_write_time() / 10_000_000) as i64,
+                modified_nanoseconds: ((metadata.last_write_time() % 10_000_000) * 100) as i64,
+            })
         }
     }
 }
@@ -944,6 +969,6 @@ fn send_upload_state(job: &UploadJob, state: TransferState, extra: Value) -> Res
         .map_err(|error| format!("could not deliver upload state: {error}"))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "upload_manager/tests.rs"]
 mod tests;

@@ -22,15 +22,15 @@ pub(crate) const PERMISSION_STATUSES: [&str; 5] = [
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-mod unsupported;
+#[cfg(windows)]
+mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::{NativeNotifications, NotificationReceipt};
 #[cfg(target_os = "macos")]
 pub use macos::{NativeNotifications, NotificationReceipt};
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub use unsupported::{NativeNotifications, NotificationReceipt};
+#[cfg(windows)]
+pub use windows::{NativeNotifications, NotificationReceipt};
 
 /// What the application does when a person clicks a notification.
 pub trait ActivationSink: Send + Sync + 'static {
@@ -38,7 +38,7 @@ pub trait ActivationSink: Send + Sync + 'static {
     fn emit_activation(&self, payload: serde_json::Value);
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub(crate) fn deliver_activation(sink: &dyn ActivationSink, route: NotificationRoute) {
     sink.focus_main_window();
     sink.emit_activation(serde_json::json!({

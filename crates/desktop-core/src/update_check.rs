@@ -9,9 +9,11 @@
 //! Installing runs the published installer, the same command the README gives,
 //! which verifies the package and swaps it in with rollback.
 
+#[cfg(any(unix, test))]
+use std::path::Path;
+#[cfg(unix)]
+use std::process::Command;
 use std::{
-    path::Path,
-    process::Command,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -27,6 +29,7 @@ const MANIFEST_LIMIT_BYTES: u64 = 16 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(10);
 /// Set once an update is installed: the next exit relaunches the new version.
 static RELAUNCH_ON_EXIT: AtomicBool = AtomicBool::new(false);
+#[cfg(unix)]
 const INSTALL_COMMAND: &str = "set -o pipefail; curl -fsSL https://github.com/gal064/muxflow/releases/latest/download/install.sh | bash";
 
 #[derive(Debug, Deserialize)]
@@ -59,6 +62,7 @@ pub async fn check_for_update(running: (u64, u64, u64)) -> Result<Option<Availab
 /// work goes through the normal close path, and the exit relaunches. Only a copy
 /// in the installer's default location is replaced; any other copy gets an error
 /// and the caller opens the release page.
+#[cfg(unix)]
 pub async fn install_update() -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|error| error.to_string())?;
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
@@ -83,6 +87,7 @@ pub fn relaunch_on_exit() -> bool {
     RELAUNCH_ON_EXIT.load(Ordering::Relaxed)
 }
 
+#[cfg(any(unix, test))]
 fn is_default_install(exe: &Path, home: &Path) -> bool {
     if cfg!(target_os = "macos") {
         exe.starts_with("/Applications/Muxflow.app")
@@ -228,4 +233,9 @@ mod tests {
         assert!(evaluate((0, 1, 0), "not json").is_err());
         assert!(evaluate((0, 1, 0), r#"{"version":"0.2.0"}"#).is_err());
     }
+}
+
+#[cfg(windows)]
+pub async fn install_update() -> Result<(), String> {
+    Err("Windows development builds must be updated from a validated native package. Open the release page for available downloads.".into())
 }

@@ -20,7 +20,7 @@ pub(super) struct LocalOwnedDirectory {
 pub(super) struct EntryMetadata {
     pub(super) regular: bool,
     pub(super) symlink: bool,
-    pub(super) uid: u32,
+    pub(super) owned: bool,
     pub(super) device: u64,
     pub(super) inode: u64,
 }
@@ -146,7 +146,7 @@ impl LocalOwnedDirectory {
                 EntryMetadata {
                     regular: stat.st_mode & libc::S_IFMT == libc::S_IFREG,
                     symlink: stat.st_mode & libc::S_IFMT == libc::S_IFLNK,
-                    uid: stat.st_uid,
+                    owned: stat.st_uid == unsafe { libc::geteuid() },
                     device: identity_component(stat.st_dev, "staging device").unwrap_or(u64::MAX),
                     inode: stat.st_ino,
                 },
@@ -319,8 +319,18 @@ fn rename_noreplace(_directory_fd: i32, _source: &OsStr, _target: &OsStr) -> Res
     Err("identity-preserving quarantine is unavailable on this platform".into())
 }
 
-pub(super) fn lock_file(file: &File, operation: i32) -> Result<(), String> {
-    if unsafe { libc::flock(file.as_raw_fd(), operation | libc::LOCK_NB) } != 0 {
+pub(super) fn lock_file(file: &File, exclusive: bool) -> Result<(), String> {
+    if unsafe {
+        libc::flock(
+            file.as_raw_fd(),
+            (if exclusive {
+                libc::LOCK_EX
+            } else {
+                libc::LOCK_SH
+            }) | libc::LOCK_NB,
+        )
+    } != 0
+    {
         return Err(std::io::Error::last_os_error().to_string());
     }
     Ok(())
@@ -428,4 +438,9 @@ mod tests {
         }));
         std::fs::remove_dir_all(root).unwrap();
     }
+}
+
+pub(super) fn file_identity(file: &File) -> Result<(u64, u64), String> {
+    let m = file.metadata().map_err(|e| e.to_string())?;
+    Ok((m.dev(), m.ino()))
 }

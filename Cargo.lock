@@ -1583,6 +1583,7 @@ dependencies = [
 name = "desktop-core"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "base64 0.22.1",
  "blake3",
  "block2 0.6.2",
@@ -1595,6 +1596,7 @@ dependencies = [
  "objc2-user-notifications",
  "phase0-core",
  "prost",
+ "remote-helper",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -1604,6 +1606,7 @@ dependencies = [
  "tokio",
  "ureq",
  "uuid",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "zbus 5.19.0",
 ]
@@ -4805,6 +4808,7 @@ dependencies = [
  "notify",
  "phase0-core",
  "prost",
+ "remote-helper",
  "rubato",
  "serde",
  "serde_json",
@@ -6753,6 +6757,18 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "remote-helper"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "uuid",
+]
 
 [[package]]
 name = "renderdoc-sys"

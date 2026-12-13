@@ -63,5 +63,38 @@ pub fn start(resumed: Arc<dyn EventSink>) {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-pub fn start(_: Arc<dyn EventSink>) {}
+#[cfg(windows)]
+pub fn start(resumed: Arc<dyn EventSink>) {
+    use windows_sys::Win32::{System::Power::*, UI::WindowsAndMessaging::*};
+    unsafe extern "system" fn callback(
+        context: *const std::ffi::c_void,
+        event: u32,
+        _setting: *const std::ffi::c_void,
+    ) -> u32 {
+        if matches!(event, PBT_APMRESUMEAUTOMATIC | PBT_APMRESUMESUSPEND) {
+            let sink = unsafe { &*(context.cast::<Arc<dyn EventSink>>()) };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.send_json(&())));
+        }
+        0
+    }
+    let context = Box::into_raw(Box::new(resumed));
+    let mut parameters = DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS {
+        Callback: Some(callback),
+        Context: context.cast(),
+    };
+    let mut registration = std::ptr::null_mut();
+    let result = unsafe {
+        PowerRegisterSuspendResumeNotification(
+            DEVICE_NOTIFY_CALLBACK,
+            (&mut parameters as *mut DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS).cast(),
+            &mut registration,
+        )
+    };
+    if result != 0 {
+        unsafe {
+            drop(Box::from_raw(context));
+        }
+        eprintln!("muxflow: power notification subscription failed ({result})");
+    }
+    // Successful registration owns this process-lifetime callback context.
+}

@@ -10,11 +10,13 @@
 //! A build without a release tag (development, local packages) has nothing to
 //! download, so it needs `ADE_HOST_HELPER_<TARGET>_PATH` for such hosts.
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 use std::{
     collections::BTreeMap,
     fs::{self, File},
     io::{self, Read},
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -124,7 +126,7 @@ impl Release {
         let base_url = std::env::var("MUXFLOW_HELPER_RELEASE_URL")
             .map(|url| format!("{}/", url.trim_end_matches('/')))
             .unwrap_or_else(|_| format!("{DOWNLOAD_PREFIX}{tag}/"));
-        let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+        let home = crate::local_fs::home_dir().ok_or("HOME is not set")?;
         Ok(Self {
             tag: tag.to_owned(),
             base_url,
@@ -219,7 +221,12 @@ fn agent(timeout: Duration) -> ureq::Agent {
 fn helper_cache_root(home: &Path) -> PathBuf {
     #[cfg(target_os = "macos")]
     return home.join("Library/Caches/dev.muxflow.desktop/helpers");
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("AppData/Local"))
+        .join("dev.muxflow.desktop/helpers");
+    #[cfg(target_os = "linux")]
     home.join(".cache/muxflow/helpers")
 }
 
@@ -282,7 +289,13 @@ fn write_atomically(path: &Path, source: &mut impl Read, mode: u32) -> Result<()
     let result = (|| {
         let mut file = File::create(&partial)?;
         io::copy(source, &mut file)?;
+        #[cfg(unix)]
         file.set_permissions(fs::Permissions::from_mode(mode))?;
+        #[cfg(windows)]
+        {
+            let _ = mode;
+            crate::windows::secure_path(&partial).map_err(std::io::Error::other)?;
+        }
         file.sync_all()?;
         fs::rename(&partial, path)
     })();
@@ -404,6 +417,7 @@ mod tests {
 
         let path = release.helper("linux-aarch64").unwrap();
         assert_eq!(fs::read(&path).unwrap(), HELPER);
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o755

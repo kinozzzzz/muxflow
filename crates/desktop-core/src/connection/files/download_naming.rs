@@ -8,16 +8,19 @@
 //! has only a path. They differ in nothing else, which is why the walk itself
 //! lives here exactly once.
 
+#[cfg(unix)]
 use std::{
-    ffi::{CString, OsStr, OsString},
+    ffi::CString,
     fs::File,
     os::unix::{
         ffi::{OsStrExt, OsStringExt},
         io::AsRawFd,
     },
+};
+use std::{
+    ffi::{OsStr, OsString},
     path::Path,
 };
-
 /// The one collision walk: `name`, `name (1)`, `name (2)`, … until something is
 /// free, bounded the same way for every caller.
 ///
@@ -35,7 +38,7 @@ pub(super) fn first_free_name(
         return Ok(requested.to_os_string());
     }
     for index in 1..=10_000 {
-        let candidate = OsString::from_vec(renamed_name_bytes(requested, index, name_max)?);
+        let candidate = renamed_name(requested, index, name_max)?;
         if !taken(&candidate)? {
             return Ok(candidate);
         }
@@ -58,7 +61,9 @@ pub(super) fn suggest_non_colliding_name(
     requested: &OsStr,
     reserved: impl Fn(&Path) -> bool,
 ) -> Result<OsString, String> {
-    let bytes = requested.as_bytes();
+    #[cfg(windows)]
+    crate::windows::validate_leaf(requested)?;
+    let bytes = requested.as_encoded_bytes();
     if bytes.is_empty()
         || bytes.contains(&b'/')
         || bytes.contains(&0)
@@ -100,6 +105,7 @@ pub(super) fn suggest_non_colliding_name(
 /// `NAME_MAX` for a directory named by path rather than by descriptor. Falls
 /// back to the POSIX floor when the filesystem will not say, which only ever
 /// makes the suggested name shorter than it had to be.
+#[cfg(unix)]
 fn path_name_max(directory: &Path) -> usize {
     const FALLBACK_NAME_MAX: usize = 255;
     let Ok(path) = CString::new(directory.as_os_str().as_bytes()) else {
@@ -110,6 +116,7 @@ fn path_name_max(directory: &Path) -> usize {
     usize::try_from(value).unwrap_or(FALLBACK_NAME_MAX).max(1)
 }
 
+#[cfg(unix)]
 pub(super) fn directory_name_max(directory: &File) -> Result<usize, String> {
     // SAFETY: the descriptor is a live O_DIRECTORY file descriptor.
     let value = unsafe { libc::fpathconf(directory.as_raw_fd(), libc::_PC_NAME_MAX) };
@@ -119,6 +126,7 @@ pub(super) fn directory_name_max(directory: &File) -> Result<usize, String> {
     usize::try_from(value).map_err(|_| "destination NAME_MAX is invalid".into())
 }
 
+#[cfg(unix)]
 fn renamed_name_bytes(requested: &OsStr, index: usize, name_max: usize) -> Result<Vec<u8>, String> {
     let path = Path::new(requested);
     let stem = path.file_stem().unwrap_or(requested).as_bytes();
@@ -154,7 +162,49 @@ fn renamed_name_bytes(requested: &OsStr, index: usize, name_max: usize) -> Resul
     Ok(candidate)
 }
 
-#[cfg(test)]
+#[cfg(unix)]
+fn renamed_name(requested: &OsStr, index: usize, max: usize) -> Result<OsString, String> {
+    Ok(OsString::from_vec(renamed_name_bytes(
+        requested, index, max,
+    )?))
+}
+#[cfg(windows)]
+fn path_name_max(_directory: &Path) -> usize {
+    255 * 3
+}
+#[cfg(windows)]
+fn renamed_name(requested: &OsStr, index: usize, max: usize) -> Result<OsString, String> {
+    let path = Path::new(requested);
+    let suffix = format!(" ({index})");
+    let extension = path
+        .extension()
+        .and_then(OsStr::to_str)
+        .map(|v| format!(".{v}"))
+        .unwrap_or_default();
+    let budget = max
+        .min(255)
+        .checked_sub(suffix.len() + extension.encode_utf16().count())
+        .ok_or("filename extension is too long")?;
+    let stem = path
+        .file_stem()
+        .unwrap_or(requested)
+        .to_str()
+        .ok_or("invalid Unicode filename")?;
+    let mut truncated = String::new();
+    let mut used = 0;
+    for c in stem.chars() {
+        used += c.len_utf16();
+        if used > budget {
+            break;
+        }
+        truncated.push(c);
+    }
+    let name = OsString::from(format!("{truncated}{suffix}{extension}"));
+    crate::windows::validate_leaf(&name)?;
+    Ok(name)
+}
+
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

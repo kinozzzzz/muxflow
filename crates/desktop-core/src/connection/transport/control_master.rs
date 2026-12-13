@@ -84,6 +84,7 @@ struct SocketIdentity {
 pub(in crate::connection) struct SshLease {
     master: SshMaster,
     route: LeaseRoute,
+    socket_identity: Option<SocketIdentity>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -105,7 +106,15 @@ impl SshLease {
         if self.route == LeaseRoute::Direct {
             command.args(["-o", "ControlMaster=no", "-o", "ControlPath=none"]);
         } else {
-            command.arg("-S").arg(&self.master.socket);
+            if self.socket_identity.is_none()
+                || validated_control_socket_identity(&self.master.socket)? != self.socket_identity
+            {
+                return Err("OpenSSH control socket disappeared or was replaced".into());
+            }
+            command
+                .args(["-o", "ControlMaster=no", "-o", "ProxyCommand=false"])
+                .arg("-S")
+                .arg(&self.master.socket);
         }
         Ok(())
     }
@@ -117,10 +126,6 @@ impl SshLease {
             *needs_probe = true;
         }
         self.master.coordination.changed.notify_all();
-    }
-
-    pub(in crate::connection) fn control_socket(&self) -> Option<&Path> {
-        (self.route == LeaseRoute::Multiplexed).then_some(self.master.socket.as_path())
     }
 }
 
@@ -177,15 +182,6 @@ use socket::{
 #[path = "control_master/orphans.rs"]
 mod orphans;
 pub use orphans::spawn_orphan_reaper;
-
-pub(in crate::connection) fn acquire_control_master_for_socket(
-    target: &str,
-    config_path: Option<&str>,
-    socket: &Path,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<SshLease, String> {
-    ensure_control_master_entry(target, config_path, socket, cancelled)
-}
 
 fn master_entry(
     target: &str,
@@ -267,14 +263,22 @@ fn ensure_control_master_entry_inner(
             crate::perf_log::RemoteOperation::ControlMasterReuseSuccess,
         );
     }
-    Ok(SshLease {
+    let mut lease = SshLease {
         master: master_entry,
+        socket_identity: None,
         route: if outcome.direct {
             LeaseRoute::Direct
         } else {
             LeaseRoute::Multiplexed
         },
-    })
+    };
+    if lease.route == LeaseRoute::Multiplexed {
+        lease.socket_identity = Some(
+            validated_control_socket_identity(socket)?
+                .ok_or("OpenSSH control socket disappeared after acquisition")?,
+        );
+    }
+    Ok(lease)
 }
 
 fn coordinate_master(

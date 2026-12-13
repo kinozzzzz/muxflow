@@ -1,7 +1,8 @@
+#[cfg(all(test, unix))]
+use std::os::unix::fs::PermissionsExt;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
-    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Mutex,
 };
@@ -431,20 +432,8 @@ fn load_value(path: &Path) -> Result<PersistedAppState, String> {
 }
 
 fn write_private_atomic(path: &Path, value: &PersistedAppState) -> Result<(), String> {
-    let parent = path.parent().ok_or("app-state path has no parent")?;
-    fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-    fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
-        .map_err(|error| error.to_string())?;
-    let data = serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?;
-    let temporary = path.with_extension(format!("{}.partial", Uuid::new_v4()));
-    fs::write(&temporary, data).map_err(|error| error.to_string())?;
-    fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600))
-        .map_err(|error| error.to_string())?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(error.to_string());
-    }
-    Ok(())
+    let data = serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?;
+    crate::local_fs::private_atomic(path, &data)
 }
 
 fn validate(value: &PersistedAppState) -> Result<(), String> {
@@ -831,10 +820,12 @@ mod tests {
 
         let restored = AppStateStore::load(path.clone());
         assert_eq!(*restored.value.lock().unwrap(), sample_state());
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+        #[cfg(unix)]
         assert_eq!(
             fs::metadata(&root).unwrap().permissions().mode() & 0o777,
             0o700

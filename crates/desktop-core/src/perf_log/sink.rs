@@ -1,8 +1,9 @@
+#[cfg(unix)]
+use std::os::unix::fs::OpenOptionsExt;
 use std::{
     ffi::OsString,
     fs::{self, OpenOptions},
     io::{Read, Seek, SeekFrom, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     sync::{Mutex, OnceLock},
 };
@@ -100,13 +101,25 @@ fn append_body_bounded(path: &PathBuf, body: &str, max_file_bytes: u64) -> Resul
     if length.saturating_add(maximum_append) > max_file_bytes {
         rotate_recent_complete_lines(path, max_file_bytes)?;
     }
-    let mut file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .read(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.create(true).append(true).read(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.access_mode(
+            windows_sys::Win32::Storage::FileSystem::FILE_APPEND_DATA
+                | windows_sys::Win32::Foundation::GENERIC_WRITE
+                | windows_sys::Win32::Foundation::GENERIC_READ
+                | windows_sys::Win32::Storage::FileSystem::WRITE_DAC,
+        );
+    }
+    let mut file = options
         .open(path)
         .map_err(|error| format!("open performance log: {error}"))?;
+    #[cfg(windows)]
+    crate::local_fs::secure_file(&file)?;
     // A retry after an interrupted write removes the incomplete record. Merely
     // adding a newline would preserve malformed JSON and make the file cease
     // to be valid JSONL until its next rotation.
@@ -206,13 +219,23 @@ fn rotate_recent_complete_lines(path: &PathBuf, max_file_bytes: u64) -> Result<(
         .sync_all()
         .map_err(|error| format!("sync reset performance log for rotation: {error}"))?;
     drop(active);
-    let mut backup = OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
+    let mut options = OpenOptions::new();
+    options.create(true).truncate(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.access_mode(
+            windows_sys::Win32::Foundation::GENERIC_WRITE
+                | windows_sys::Win32::Storage::FileSystem::WRITE_DAC,
+        );
+    }
+    let mut backup = options
         .open(&temporary)
         .map_err(|error| format!("open rotated performance log: {error}"))?;
+    #[cfg(windows)]
+    crate::local_fs::secure_file(&backup)?;
     if let Err(error) = backup.write_all(&recent).and_then(|()| backup.sync_all()) {
         drop(backup);
         let _ = fs::remove_file(&temporary);
@@ -225,7 +248,7 @@ fn rotate_recent_complete_lines(path: &PathBuf, max_file_bytes: u64) -> Result<(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::{append_body, append_body_bounded, contract, suffixed_path};
     use std::{fs, io::Write, os::unix::fs::MetadataExt};

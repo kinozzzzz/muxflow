@@ -51,18 +51,26 @@ fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
     launch("/usr/bin/open", &["-R"], path)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn open_with_default_application(path: &Path) -> Result<(), String> {
-    launch("xdg-open", &[], path)
+    crate::linux_opener::open_path(path)
 }
 
-/// No `xdg` verb selects a file, so the parent directory is the closest honest
-/// answer on this platform.
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
-    launch("xdg-open", &[], path.parent().unwrap_or(path))
+    crate::linux_opener::open_path(path.parent().unwrap_or(path))
 }
 
+#[cfg(windows)]
+fn open_with_default_application(path: &Path) -> Result<(), String> {
+    crate::windows::shell_open(path.as_os_str())
+}
+#[cfg(windows)]
+fn reveal_in_file_manager(path: &Path) -> Result<(), String> {
+    crate::windows::reveal_file(path)
+}
+
+#[cfg(target_os = "macos")]
 fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
     use std::process::{Command, Stdio};
 
@@ -84,6 +92,7 @@ fn launch(program: &str, flags: &[&str], target: &Path) -> Result<(), String> {
 
 /// Starts a program without waiting for it, and waits on a thread of its own:
 /// a child nobody waits for stays a zombie until the app exits.
+#[cfg(target_os = "macos")]
 fn spawn_reaped(mut command: std::process::Command) -> std::io::Result<u32> {
     let mut child = command.spawn()?;
     let pid = child.id();
@@ -96,18 +105,6 @@ fn spawn_reaped(mut command: std::process::Command) -> std::io::Result<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn an_opener_that_exits_is_reaped() {
-        let pid = spawn_reaped(std::process::Command::new("true")).unwrap();
-        let entry = std::path::PathBuf::from(format!("/proc/{pid}"));
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while entry.exists() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-        assert!(!entry.exists(), "the exited opener was left a zombie");
-    }
 
     #[test]
     fn only_a_path_this_session_published_may_be_opened() {

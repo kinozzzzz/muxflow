@@ -1121,5 +1121,5 @@ pub(super) fn validate_event_sequence(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests;
