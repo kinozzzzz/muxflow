@@ -58,7 +58,26 @@ jobs:
         with:
           key: windows-native-backend
       - name: Native SSH pipes, file publication, state and helper tests
-        run: cargo test --locked -p desktop-core -p remote-helper --lib --target x86_64-pc-windows-msvc
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $false
+          $log = Join-Path $env:RUNNER_TEMP 'windows-backend.log'
+          cargo test --locked -p desktop-core -p remote-helper --lib --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath $log
+          $code = $LASTEXITCODE
+          if ($code -ne 0) {
+            $diagnostic = (Get-Content -LiteralPath $log -Tail 200) -join "`n"
+            $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+            Write-Output "::error title=Windows backend diagnostics::$diagnostic"
+            exit $code
+          }
+      - name: Retain backend diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-native-backend-evidence
+          path: ${{ runner.temp }}/windows-backend.log
+          if-no-files-found: warn
+          retention-days: 14
 
   desktop:
     needs: [portable, backend]
@@ -92,7 +111,18 @@ jobs:
         id: build
         if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.desktop)
         shell: pwsh
-        run: ./release/windows/native/dev.ps1 -Action Build -Configuration Release
+        run: |
+          try {
+            ./release/windows/native/dev.ps1 -Action Build -Configuration Release
+          } catch {
+            $logs = @(Get-ChildItem tmp/windows-native/runs -Recurse -Filter build.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
+            if ($logs.Count -gt 0) {
+              $diagnostic = (Get-Content -LiteralPath $logs[-1].FullName -Tail 200) -join "`n"
+              $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Output "::error title=Windows desktop diagnostics::$diagnostic"
+            }
+            throw
+          }
       - name: Collect the verified development executable
         if: steps.build.outcome == 'success'
         shell: pwsh
