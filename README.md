@@ -111,11 +111,11 @@ CLI agent runs as an ordinary tmux window without attention tracking; add your o
 
 ## Install
 
-On Windows, use the experimental [WSL2/WSLg setup](./docs/windows.md).
-It runs the Linux app and tmux in Ubuntu, with the window on your Windows
-desktop. A native Windows executable is not available yet.
-The [native Windows development workflow](./docs/windows-native.md) tracks the
-SSH-first port, Windows build commands, CI checks and remaining release gates.
+On Windows, a native x86-64 **development EXE** is available through the
+[native Windows development workflow](./docs/windows-native.md#原生-exe-构建记录).
+It connects to Linux/macOS SSH hosts; GUI acceptance and release packaging are
+still pending. The experimental [WSL2/WSLg setup](./docs/windows.md) remains
+available for running the Linux app and tmux in Ubuntu.
 
 ```sh
 curl -fsSL https://github.com/gal064/muxflow/releases/latest/download/install.sh | bash

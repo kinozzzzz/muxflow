@@ -1,6 +1,6 @@
 # Windows 原生 EXE 开发流程
 
-状态：**Windows SSH 后端、文件传输、helper 安装和桌面平台接入已实现；原生实机验收及分发包待完成**。
+状态：**Windows 原生 Release EXE 已在 MSVC/Windows SDK 环境构建成功；原生 GUI 实机验收及分发包待完成**。
 Windows 使用独立 OpenSSH 进程、Job Object 和有界管道；桌面直接调用共享的
 `remote-helper` 安装事务，不再执行本机 Unix helper。
 现有 [WSL2/WSLg 版本](windows.md) 是独立的实验入口。
@@ -157,5 +157,22 @@ Linux/macOS），并附带 notices。首个候选包可以使用 ZIP；安装器
 - Unix host 的 helper 传输测试通过 6 项；WSL 打包回归通过 18 项。
 - Windows 实机测试、中文 IME / DPI / 文件对话框交互和原生分发包验收尚未执行。
 
-Windows 后端测试和完整桌面检查已接入原生 CI；工作区改动需提交后才能由远端
-Actions 执行。本地交叉检查成功不代表远端 CI 或 Windows GUI 验收已通过。
+以上是当时的本地交叉检查记录；Windows 原生 CI 的后续结果见下节。
+
+## 原生 EXE 构建记录
+
+2026-12-14（北京时间），[Windows Actions 构建](https://github.com/kinozzzzz/muxflow/actions/runs/49128536456)
+已全部通过。源码 revision 为 `024e4596b5579ef739cee1beb4e3345b41c3b7cd`，
+构建分支为 `kinozzzzz/muxflow:build/windows-native-20261213`。
+
+- Windows `portable` 检查通过；`desktop-core` 223 项通过、1 项忽略，`remote-helper` 7 项通过。
+- 使用固定 Rust 1.97.1、MSVC 和 Windows SDK，完成 `x86_64-pc-windows-msvc` Release 检查和真实 EXE 链接。
+- [下载开发版 EXE 压缩包](https://github.com/kinozzzzz/muxflow/actions/runs/49128536456/artifacts/16682609149)，
+  内含 `muxflow-gpui.exe`、`BUILD.json`、`SHA256SUMS` 和使用说明；artifact 保留至 2026-12-28 北京时间。
+- 此次原生测试修复了远端 POSIX 路径验证、Windows 目录句柄共享约束、
+  重命名 UTF-16 缓冲区的结尾空字符，以及依赖默认 Local profile 的测试夹具。
+- `guiAcceptance` 仍为 `not_run`，`distributionReady` 仍为 `false`。
+  这次结果证明原生构建和后端测试通过；中文 IME、DPI、窗口交互、安装器及签名仍待验收。
+
+开发版安装远端 helper 时，仍需提供同源码 revision 构建的 helper 文件，见前文
+`ADE_HOST_HELPER_<TARGET>_PATH` 配置；EXE 压缩包不包含远端 helper。
