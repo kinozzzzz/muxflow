@@ -501,7 +501,9 @@ fn validate(value: &PersistedAppState) -> Result<(), String> {
         validate_text("tab resource", &tab.resource, false)?;
         if let Some(root_path) = tab.root_path.as_deref() {
             validate_text("tab root path", root_path, false)?;
-            if !std::path::Path::new(root_path).is_absolute() {
+            // Tab roots belong to the Unix host, including when this desktop
+            // runs on Windows. Native Path rules would reject /home/... there.
+            if !root_path.starts_with('/') {
                 return Err("tab root path must be absolute".into());
             }
         }
@@ -807,6 +809,20 @@ mod tests {
                     agent_command: Some("codex".into()),
                 },
             )]),
+        }
+    }
+
+    #[test]
+    fn tab_roots_use_the_remote_hosts_posix_path_rules() {
+        for root in ["/", "/work", "/home/user/中文 项目"] {
+            let mut state = sample_state();
+            state.app_tabs[0].root_path = Some(root.into());
+            validate(&state).unwrap();
+        }
+        for root in ["relative/path", r"C:\work", r"\\server\share"] {
+            let mut state = sample_state();
+            state.app_tabs[0].root_path = Some(root.into());
+            assert!(validate(&state).unwrap_err().contains("must be absolute"));
         }
     }
 

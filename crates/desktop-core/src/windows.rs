@@ -191,7 +191,9 @@ impl Directory {
                 _ => return Err("directory contains a traversal component".into()),
             }
             let file = OpenOptions::new()
-                .access_mode(FILE_READ_ATTRIBUTES)
+                // Attribute-only handles do not participate in sharing checks.
+                // Request directory access so omitting SHARE_DELETE pins it.
+                .access_mode(FILE_READ_ATTRIBUTES | FILE_LIST_DIRECTORY)
                 .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
                 .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
                 .open(&current)
@@ -271,14 +273,16 @@ pub(crate) fn rename_file(file: &File, destination: &Path, replace: bool) -> Res
     let name = wide(destination.as_os_str())?;
     let bytes = (name.len() - 1) * 2;
     let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let size = offset + bytes;
+    // Keep a terminating NUL in the allocation even when the UTF-16 name ends
+    // exactly on an allocation boundary. FileNameLength excludes that NUL.
+    let size = offset + name.len() * 2;
     let mut storage = vec![0u64; size.div_ceil(8)];
     let info = storage.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
         (*info).Anonymous.ReplaceIfExists = replace;
         (*info).RootDirectory = std::ptr::null_mut();
         (*info).FileNameLength = bytes as u32;
-        std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len() - 1);
+        std::ptr::copy_nonoverlapping(name.as_ptr(), (*info).FileName.as_mut_ptr(), name.len());
         if SetFileInformationByHandle(
             file.as_raw_handle(),
             FileRenameInfo,
@@ -527,6 +531,21 @@ mod tests {
         }
         assert!(validate_leaf(OsStr::new("中文 文件.txt")).is_ok());
     }
+    #[test]
+    fn rename_names_cover_utf16_allocation_boundaries() {
+        let root = tempfile::tempdir().unwrap();
+        let directory = Directory::open(root.path()).unwrap();
+        for length in 1..=8 {
+            let file = directory.create(OsStr::new("partial")).unwrap();
+            let destination = directory.path.join(format!("中文{}", "x".repeat(length)));
+            rename_file(&file, &destination, false).unwrap();
+            assert!(destination.exists());
+            delete_file(&file).unwrap();
+            drop(file);
+            assert!(!destination.exists());
+        }
+    }
+
     #[test]
     fn pinned_directory_and_exact_file_rename() {
         let root = tempfile::tempdir().unwrap();

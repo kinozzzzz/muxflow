@@ -57,6 +57,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-native-backend
+          cache-on-failure: true
       - name: Native SSH pipes, file publication, state and helper tests
         shell: pwsh
         run: |
@@ -66,6 +67,7 @@ jobs:
           $code = $LASTEXITCODE
           if ($code -ne 0) {
             $diagnostic = (Get-Content -LiteralPath $log -Tail 200) -join "`n"
+            if ($diagnostic.Length -gt 3500) { $diagnostic = $diagnostic.Substring($diagnostic.Length - 3500) }
             $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
             Write-Output "::error title=Windows backend diagnostics::$diagnostic"
             exit $code
@@ -102,6 +104,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-native-desktop
+          cache-on-failure: true
           workspaces: '. -> tmp/windows-native/target'
       - name: Check the complete native desktop
         if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.desktop)
@@ -118,6 +121,7 @@ jobs:
             $logs = @(Get-ChildItem tmp/windows-native/runs -Recurse -Filter build.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime)
             if ($logs.Count -gt 0) {
               $diagnostic = (Get-Content -LiteralPath $logs[-1].FullName -Tail 200) -join "`n"
+              if ($diagnostic.Length -gt 3500) { $diagnostic = $diagnostic.Substring($diagnostic.Length - 3500) }
               $diagnostic = $diagnostic.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
               Write-Output "::error title=Windows desktop diagnostics::$diagnostic"
             }

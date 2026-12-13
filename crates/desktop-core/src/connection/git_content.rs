@@ -508,18 +508,32 @@ mod tests {
     }
 
     fn profiles() -> ProfileStore {
-        // A path that does not exist loads the defaults, whose one profile is
-        // the "local" identity the valid command below names.
-        ProfileStore::load(
-            std::env::temp_dir().join(format!("git-content-tests-{}", Uuid::new_v4())),
+        // Windows starts without a local backend. Use an explicit SSH profile
+        // on every platform instead of depending on platform-specific defaults.
+        let directory = tempfile::tempdir().unwrap();
+        let store = ProfileStore::load(directory.path().join("profiles.json")).unwrap();
+        super::super::profiles::save_host_profile(
+            super::super::profiles::HostProfile {
+                id: "ssh-test".into(),
+                label: "Test host".into(),
+                connection: ConnectionSpec::Ssh {
+                    profile_id: "ssh-test".into(),
+                    target: "example.test".into(),
+                    config_path: None,
+                },
+                letter: None,
+                shown: true,
+            },
+            &store,
         )
-        .unwrap()
+        .unwrap();
+        store
     }
 
     fn command() -> GitDiffContentCommand {
         GitDiffContentCommand {
             client_id: "client".into(),
-            profile_id: "local".into(),
+            profile_id: "ssh-test".into(),
             expected_server_identity: "server".into(),
             connection_epoch: "7".into(),
             root: "/repo".into(),
