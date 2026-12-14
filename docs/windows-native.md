@@ -1,6 +1,6 @@
 # Windows 原生 EXE 开发流程
 
-状态：**Windows 原生 Release EXE 已在 MSVC/Windows SDK 环境构建成功；原生 GUI 实机验收及分发包待完成**。
+状态：**Windows 原生 Release EXE 已构建成功，并通过原生字体及真实窗口启动回归；Windows 11 GUI 实机验收及分发包待完成**。
 Windows 使用独立 OpenSSH 进程、Job Object 和有界管道；桌面直接调用共享的
 `remote-helper` 安装事务，不再执行本机 Unix helper。
 现有 [WSL2/WSLg 版本](windows.md) 是独立的实验入口。
@@ -70,6 +70,9 @@ HLSL shader。可以把 SDK 的 x64 bin 目录放进当前 shell 的 PATH，或�
 ./release/windows/native/dev.ps1 -Action Build
 ./release/windows/native/dev.ps1 -Action Run
 ./release/windows/native/dev.ps1 -Action Build -Configuration Release
+
+# 对已构建的 EXE 检查原生字体，并实际打开、关闭窗口。
+./tests/release/test-windows-startup.ps1 -Executable tmp/windows-native/target/x86_64-pc-windows-msvc/release/muxflow-gpui.exe
 ```
 
 不使用 `cargo build --workspace`：`muxflow-host` 是远端 Unix 程序，不能作为 Windows
@@ -126,8 +129,10 @@ Linux/macOS），并附带 notices。首个候选包可以使用 ZIP；安装器
   包括阻塞管道超时、应用异常退出的 Job 清理、下载覆盖与中断恢复。
 - `desktop`：相关 PR 自动使用 MSVC/SDK 检查完整桌面；手动选择 `desktop=true`
   或推送到 `build/windows-native-*` 构建分支则链接 Release EXE。失败保留诊断并保持
-  job 失败；不使用 `continue-on-error`。成功链接后上传开发用 EXE、SHA256SUMS、
-  BUILD.json 和使用说明，artifact 保留 14 天。上传前验证 PE 格式、源码 revision 和摘要。
+  job 失败；不使用 `continue-on-error`。成功链接后，通过原生 DirectWrite 检查全部
+  10 个内嵌字体变体，再实际打开窗口、确认进程保持运行并正常关闭；只有启动检查通过
+  才上传开发用 EXE、SHA256SUMS、BUILD.json、STARTUP_CHECK.json 和使用说明，
+  artifact 保留 14 天。上传前验证 PE 格式、源码 revision 和摘要。
   该产物没有安装器或签名，`guiAcceptance` 仍为 `not_run`，不是正式分发包。
 
 新 workflow 提交到 GitHub 后才能由 Actions 执行。手动触发入口通常要求 workflow
@@ -161,18 +166,54 @@ Linux/macOS），并附带 notices。首个候选包可以使用 ZIP；安装器
 
 ## 原生 EXE 构建记录
 
-2026-12-14（北京时间），[Windows Actions 构建](https://github.com/kinozzzzz/muxflow/actions/runs/49128536456)
-已全部通过。源码 revision 为 `024e4596b5579ef739cee1beb4e3345b41c3b7cd`，
+2026-12-14（北京时间），[Windows Actions 构建与启动回归](https://github.com/kinozzzzz/muxflow/actions/runs/49225273283)
+已全部通过。源码 revision 为 `f0faaad0a4fed6f741ada60fc98a9aa8676a1051`，
 构建分支为 `kinozzzzz/muxflow:build/windows-native-20261213`。
 
 - Windows `portable` 检查通过；`desktop-core` 223 项通过、1 项忽略，`remote-helper` 7 项通过。
 - 使用固定 Rust 1.97.1、MSVC 和 Windows SDK，完成 `x86_64-pc-windows-msvc` Release 检查和真实 EXE 链接。
-- [下载开发版 EXE 压缩包](https://github.com/kinozzzzz/muxflow/actions/runs/49128536456/artifacts/16682609149)，
-  内含 `muxflow-gpui.exe`、`BUILD.json`、`SHA256SUMS` 和使用说明；artifact 保留至 2026-12-28 北京时间。
-- 此次原生测试修复了远端 POSIX 路径验证、Windows 目录句柄共享约束、
-  重命名 UTF-16 缓冲区的结尾空字符，以及依赖默认 Local profile 的测试夹具。
+- [下载修复版 EXE 压缩包](https://github.com/kinozzzzz/muxflow/actions/runs/49225273283/artifacts/16723656416)，
+  内含 `muxflow-gpui.exe`、`BUILD.json`、`SHA256SUMS`、`STARTUP_CHECK.json` 和使用说明；artifact 保留至 2026-12-28 北京时间。
+- Windows Server 2022 runner 的真实 DirectWrite 后端解析了全部 10 个内嵌字体变体，
+  字形测量通过，输出 `MUXFLOW_FONT_CHECK_OK`，stderr 为空。
+- 实际 EXE 成功创建顶层窗口，保持运行后正常关闭，退出码为 0，stderr 为空。
+  `STARTUP_CHECK.json` 中 `nativeFonts`、`windowOpenedAndClosed` 均为 `passed`。
+- EXE SHA256：`c6f755b2687f50b2cd9b169b64ca84a4da8b52ca15452b0daf0f7bb7c4d1d49b`。
+- 包含先前远端 POSIX 路径验证、Windows 目录句柄共享约束、重命名缓冲区及测试夹具修复，
+  并修复了 Windows 上 Inter 字体族名称导致的启动 panic；旧 `024e4596` 构建应替换。
 - `guiAcceptance` 仍为 `not_run`，`distributionReady` 仍为 `false`。
-  这次结果证明原生构建和后端测试通过；中文 IME、DPI、窗口交互、安装器及签名仍待验收。
+  这次结果证明原生构建、后端及窗口启动回归通过；用户 Windows 11 实机、中文 IME、
+  DPI、完整窗口交互、安装器及签名仍待验收。
 
 开发版安装远端 helper 时，仍需提供同源码 revision 构建的 helper 文件，见前文
 `ADE_HOST_HELPER_<TARGET>_PATH` 配置；EXE 压缩包不包含远端 helper。
+
+## 启动时字体崩溃的定位
+
+旧 revision `024e4596b5579ef739cee1beb4e3345b41c3b7cd` 在 Windows 11 上出现
+退出码 101，stderr 为 `embedded font family "Inter Variable" was not registered`。
+这是程序内嵌字体的名称匹配问题，无需在系统中额外安装 Inter。
+字体保留了 `STAT` 表的光学尺寸 `Text`；DirectWrite 的 WWS 匹配使用
+`Inter Variable Text`，而 Linux/macOS 继续使用 `Inter Variable`。
+启动检查现在验证实际字体解析结果，并拒绝回退到 Segoe UI 等系统字体。
+
+下载的修复版也支持独立字体诊断（使用 PowerShell，日志写入当前目录）：
+
+```powershell
+$dir = (Get-Location).Path
+$p = Start-Process -FilePath "$dir\muxflow-gpui.exe" -ArgumentList '--check-fonts' `
+    -WorkingDirectory $dir -PassThru `
+    -RedirectStandardOutput "$dir\fonts-stdout.log" `
+    -RedirectStandardError "$dir\fonts-stderr.log"
+$null = $p.Handle
+if ($p.WaitForExit(30000)) {
+    $p.WaitForExit()
+    "ExitCode=$($p.ExitCode)"
+} else {
+    "字体检查超时，进程 PID=$($p.Id)"
+}
+Get-Content "$dir\fonts-stdout.log", "$dir\fonts-stderr.log"
+```
+
+成功时退出码为 0，stdout 最后一行为 `MUXFLOW_FONT_CHECK_OK`。
+此命令只检查原生字体；完整启动回归仍需运行上述 `test-windows-startup.ps1`。
