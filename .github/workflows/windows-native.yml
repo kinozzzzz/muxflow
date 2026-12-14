@@ -14,6 +14,7 @@ on:
       - 'apps/host/src/remote_helper.rs'
       - 'release/windows/native/**'
       - 'tests/release/test-windows-native.ps1'
+      - 'tests/release/test-windows-startup.ps1'
       - '.github/workflows/windows-native.yml'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -127,8 +128,13 @@ jobs:
             }
             throw
           }
-      - name: Collect the verified development executable
+      - name: Check native fonts and real window startup
+        id: startup
         if: steps.build.outcome == 'success'
+        shell: pwsh
+        run: ./tests/release/test-windows-startup.ps1 -Executable tmp/windows-native/target/x86_64-pc-windows-msvc/release/muxflow-gpui.exe
+      - name: Collect the verified development executable
+        if: steps.startup.outcome == 'success'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -146,8 +152,9 @@ jobs:
           Copy-Item -LiteralPath $records[0].FullName -Destination (Join-Path $artifact 'BUILD.json')
           "$digest  muxflow-gpui.exe" | Set-Content -LiteralPath (Join-Path $artifact 'SHA256SUMS') -Encoding ascii
           Copy-Item -LiteralPath release/windows/native/README.txt -Destination $artifact
+          Copy-Item -LiteralPath tmp/windows-native/startup/STARTUP_CHECK.json -Destination $artifact
       - name: Upload the development executable
-        if: steps.build.outcome == 'success'
+        if: steps.startup.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: muxflow-windows-native-x86_64-${{ github.sha }}
@@ -159,5 +166,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-native-build-evidence
-          path: tmp/windows-native/runs/
+          path: |
+            tmp/windows-native/runs/
+            tmp/windows-native/startup/
           if-no-files-found: warn
