@@ -9,7 +9,12 @@ use std::borrow::Cow;
 use gpui_kit::{App, Font, FontId, FontStyle, FontWeight, TextSystem, font, px};
 
 /// Family name for chrome text.
+#[cfg(not(target_os = "windows"))]
 pub const SANS: &str = "Inter Variable";
+/// DirectWrite projects the retained STAT optical-size axis (opsz=14, "Text")
+/// into the weight/width/style family name used by its font-set matcher.
+#[cfg(target_os = "windows")]
+pub const SANS: &str = "Inter Variable Text";
 /// Family name for terminal and code text.
 pub const MONO: &str = "JetBrains Mono";
 
@@ -49,7 +54,12 @@ fn require_font(text_system: &TextSystem, requested: Font) -> FontId {
     let resolved = text_system.get_font_for_id(id);
     assert!(
         resolved.as_ref().is_some_and(|actual| actual == &requested),
-        "embedded font {requested:?} resolved to a fallback: {resolved:?}"
+        "embedded font {requested:?} resolved to a fallback: {resolved:?}; available families: {:?}",
+        text_system
+            .all_font_names()
+            .into_iter()
+            .filter(|name| name.contains("Inter") || name.contains("JetBrains"))
+            .collect::<Vec<_>>()
     );
     id
 }
