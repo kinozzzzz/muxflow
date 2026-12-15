@@ -152,6 +152,19 @@ Linux/macOS），并附带 notices。首个候选包可以使用 ZIP；安装器
 - 睡眠恢复、断网重连、强制结束 EXE 后不存在遗留 SSH 转发和锁。
 - 候选包安装、升级、失败恢复、卸载后保留用户配置，远端 tmux 会话仍可继续使用。
 
+### 最大化后无法还原的修复
+
+GPUI 0.3.12 的 Windows 后端把 `zoom_window()` 实现成了单向最大化：即使窗口
+已经最大化，也再次发送 `SW_MAXIMIZE`。本仓库通过 `vendor/gpui-pre-windows`
+补丁，让已最大化的窗口执行 `SW_RESTORE`，同时修复标题栏还原按钮和 Window → Zoom。
+标题栏中的侧栏上方空白、标签条空白和保留拖动区交给 Windows 原生 caption 命中测试，
+用于拖动、从最大化拖回普通窗口，以及双击最大化/还原。
+
+`test-windows-startup.ps1` 现在通过 UI Automation 调用实际的 Maximize/Restore
+按钮，连续检查两轮窗口状态；通过后记录 `titleBarMaximizeAndRestore=passed`。
+这项检查需要 Windows 原生运行，不能用 Linux 交叉编译代替。鼠标拖动、双击、
+Snap 和多屏 DPI 交互仍需按照上面的实机清单验收。
+
 ## 当前验证记录
 
 2026-12-10，在 Linux 容器中使用仓库固定 Rust 1.97.1：

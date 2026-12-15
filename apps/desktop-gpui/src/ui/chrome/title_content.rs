@@ -321,6 +321,15 @@ impl RenderOnce for TitleContent {
                 )
                 .when(!rails.sidebar_open, |this| {
                     this.child(group().child(new_workspace()))
+                })
+                .when(cfg!(target_os = "windows"), |this| {
+                    // The sidebar-width gap is part of the native caption too.
+                    this.child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .window_control_area(gpui_kit::WindowControlArea::Drag),
+                    )
                 });
 
             let strip = TabStrip {

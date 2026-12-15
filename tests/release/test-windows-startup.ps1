@@ -19,6 +19,50 @@ function Show-Diagnostics([string]$Prefix) {
     }
 }
 
+# Exercise the application's buttons: sending SC_MAXIMIZE/SC_RESTORE directly
+# would bypass GPUI's zoom implementation and miss the restore regression.
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class MuxflowWindowState {
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    public static extern bool IsZoomed(IntPtr hwnd);
+}
+'@
+
+function Invoke-WindowButton([IntPtr]$Window, [string]$Label) {
+    $root = [System.Windows.Automation.AutomationElement]::FromHandle($Window)
+    $condition = [System.Windows.Automation.AndCondition]::new(
+        [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::NameProperty, $Label),
+        [System.Windows.Automation.PropertyCondition]::new(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button))
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $button = $root.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        if ($null -ne $button) {
+            $invoke = $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+            $invoke.Invoke()
+            return
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Title-bar button '$Label' was not accessible."
+}
+
+function Wait-Maximized([IntPtr]$Window, [bool]$Expected) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        if ([MuxflowWindowState]::IsZoomed($Window) -eq $Expected) { return }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Title-bar action did not set maximized=$Expected."
+}
+
 $process = $null
 try {
     $process = Start-Process -FilePath $Executable -ArgumentList '--check-fonts' `
@@ -57,6 +101,18 @@ try {
         Show-Diagnostics 'window'
         throw "Desktop exited immediately after opening a window, code $($process.ExitCode)."
     }
+    # A previous launch may have persisted a maximized window.
+    if ([MuxflowWindowState]::IsZoomed($window)) {
+        Invoke-WindowButton $window 'Restore'
+        Wait-Maximized $window $false
+    }
+    # Repeat to catch a stale maximized state or a one-shot restore.
+    foreach ($cycle in 1..2) {
+        Invoke-WindowButton $window 'Maximize'
+        Wait-Maximized $window $true
+        Invoke-WindowButton $window 'Restore'
+        Wait-Maximized $window $false
+    }
     if (-not $process.CloseMainWindow()) { throw 'Could not request normal desktop shutdown.' }
     if (-not $process.WaitForExit(10000)) { throw 'Desktop did not close after its window was closed.' }
     $process.WaitForExit()
@@ -67,9 +123,10 @@ try {
         executableSha256 = (Get-FileHash -LiteralPath $Executable -Algorithm SHA256).Hash.ToLowerInvariant()
         nativeFonts = 'passed'
         windowOpenedAndClosed = 'passed'
+        titleBarMaximizeAndRestore = 'passed'
         guiAcceptance = 'not_run'
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'STARTUP_CHECK.json') -Encoding utf8
-    Write-Output 'Native embedded fonts and real-window startup regression passed.'
+    Write-Output 'Native fonts, real-window startup and title-bar maximize/restore regression passed.'
 } finally {
     if ($null -ne $process) {
         if (-not $process.HasExited) {

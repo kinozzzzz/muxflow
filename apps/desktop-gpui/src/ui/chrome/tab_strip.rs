@@ -790,6 +790,16 @@ impl RenderOnce for TabStrip {
                     .track_scroll(&scroll)
                     .children(tab_elements),
             )
+            .when(in_title_bar && cfg!(target_os = "windows"), |this| {
+                // Let Windows drag/restore from the unused strip, including
+                // when the pointer starts between the tabs and their tools.
+                this.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .window_control_area(gpui_kit::WindowControlArea::Drag),
+                )
+            })
             .child(
                 h_flex()
                     .id("tab-strip-tools")

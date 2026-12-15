@@ -236,9 +236,10 @@ impl TitleBar {
                     .overflow_hidden()
                     .child(content),
             )
-            .when(cfg!(any(target_os = "linux", target_os = "windows")), |this| {
-                this.child(menu_button(cx))
-            })
+            .when(
+                cfg!(any(target_os = "linux", target_os = "windows")),
+                |this| this.child(menu_button(cx)),
+            )
             .children(trailing)
     }
 }
@@ -402,24 +403,51 @@ mod tests {
             const CLOSE: &str = "Close window";
             const MAXIMIZE: &str = "Maximize";
             const MINIMIZE: &str = "Minimize";
-            let cases: [(Option<&str>, &[&str], &[&str]); 6] = [
+            use WindowButton::{Close, Maximize, Minimize};
+            let empty = [None; MAX_BUTTONS_PER_SIDE];
+            // The desktop's string parser only exists on Linux. Exercise the
+            // actual layouts directly so these tests also compile on Windows.
+            let cases: [(Option<WindowButtonLayout>, &[&str], &[&str]); 6] = [
                 (
-                    Some("close,maximize,minimize:"),
+                    Some(WindowButtonLayout {
+                        left: [Some(Close), Some(Maximize), Some(Minimize)],
+                        right: empty,
+                    }),
                     &[CLOSE, MAXIMIZE, MINIMIZE],
                     &[],
                 ),
                 (
-                    Some("appmenu:maximize,minimize,close"),
+                    Some(WindowButtonLayout {
+                        left: empty,
+                        right: [Some(Maximize), Some(Minimize), Some(Close)],
+                    }),
                     &[],
                     &[MAXIMIZE, MINIMIZE, CLOSE],
                 ),
                 (
-                    Some("minimize,close:maximize"),
+                    Some(WindowButtonLayout {
+                        left: [Some(Minimize), Some(Close), None],
+                        right: [Some(Maximize), None, None],
+                    }),
                     &[MINIMIZE, CLOSE],
                     &[MAXIMIZE],
                 ),
-                (Some(":close"), &[], &[CLOSE]),
-                (Some(":"), &[], &[]),
+                (
+                    Some(WindowButtonLayout {
+                        left: empty,
+                        right: [Some(Close), None, None],
+                    }),
+                    &[],
+                    &[CLOSE],
+                ),
+                (
+                    Some(WindowButtonLayout {
+                        left: empty,
+                        right: empty,
+                    }),
+                    &[],
+                    &[],
+                ),
                 if tabs_in_bar && !cfg!(target_os = "windows") {
                     (None, &[CLOSE, MINIMIZE, MAXIMIZE], &[])
                 } else {
@@ -431,8 +459,7 @@ mod tests {
                 for (layout, left, right) in cases {
                     visual.update(|_, cx| {
                         bar.update(cx, |bar, cx| {
-                            bar.layout =
-                                layout.map(|layout| WindowButtonLayout::parse(layout).unwrap());
+                            bar.layout = layout;
                             cx.notify();
                         });
                     });
@@ -444,7 +471,7 @@ mod tests {
 
         fn assert_placement(
             visual: &mut VisualTestContext,
-            layout: Option<&str>,
+            layout: Option<WindowButtonLayout>,
             left: &[&str],
             right: &[&str],
             tabs_in_bar: bool,

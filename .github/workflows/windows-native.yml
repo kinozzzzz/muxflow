@@ -11,6 +11,7 @@ on:
       - 'crates/desktop-core/**'
       - 'crates/remote-helper/**'
       - 'apps/desktop-gpui/**'
+      - 'vendor/gpui-pre-windows/**'
       - 'apps/host/src/remote_helper.rs'
       - 'release/windows/native/**'
       - 'tests/release/test-windows-native.ps1'
@@ -128,7 +129,7 @@ jobs:
             }
             throw
           }
-      - name: Check native fonts and real window startup
+      - name: Check native fonts, window startup and maximize/restore
         id: startup
         if: steps.build.outcome == 'success'
         shell: pwsh
