@@ -106,9 +106,11 @@ fn chrome_mode() -> ChromeMode {
 /// Whether this window gets its own minimize, maximize and close. A window the
 /// compositor decorates already has its own.
 pub fn should_show_window_controls(window: &Window) -> bool {
-    cfg!(target_os = "linux")
-        && chrome_mode() == ChromeMode::Buttons
-        && matches!(window.window_decorations(), Decorations::Client { .. })
+    // Windows hides the native title bar but reports Decorations::Server.
+    cfg!(target_os = "windows")
+        || (cfg!(target_os = "linux")
+            && chrome_mode() == ChromeMode::Buttons
+            && matches!(window.window_decorations(), Decorations::Client { .. }))
 }
 
 /// Starts a window move on the first pointer move after a press on the bar.
@@ -153,7 +155,7 @@ impl RenderOnce for TitleBar {
 fn fallback_layout(tabs_in_bar: bool) -> WindowButtonLayout {
     use WindowButton::{Close, Maximize, Minimize};
 
-    if tabs_in_bar {
+    if tabs_in_bar && !cfg!(target_os = "windows") {
         WindowButtonLayout {
             left: [Some(Close), Some(Minimize), Some(Maximize)],
             right: [None; MAX_BUTTONS_PER_SIDE],
@@ -221,7 +223,10 @@ impl TitleBar {
                     drag.should_move = !window.default_prevented();
                 }),
             )
-            .child(drag_tracker(drag))
+            // Windows uses native caption hit testing on the empty drag regions.
+            .when(!cfg!(target_os = "windows"), |this| {
+                this.child(drag_tracker(drag))
+            })
             .children(leading)
             .child(
                 div()
@@ -231,7 +236,7 @@ impl TitleBar {
                     .overflow_hidden()
                     .child(content),
             )
-            .when(cfg!(target_os = "linux"), |this| {
+            .when(cfg!(any(target_os = "linux", target_os = "windows")), |this| {
                 this.child(menu_button(cx))
             })
             .children(trailing)
@@ -262,7 +267,7 @@ pub fn disabled_ink(faint: Rgba) -> Rgba {
     Rgba { a: 0.42, ..faint }
 }
 
-/// One side of the window controls for client-decorated Linux windows.
+/// One side of the window controls for Linux and Windows.
 #[derive(IntoElement)]
 pub(super) struct WindowControls {
     buttons: [Option<WindowButton>; MAX_BUTTONS_PER_SIDE],
@@ -351,7 +356,7 @@ impl RenderOnce for WindowControls {
 mod tests {
     use super::*;
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     mod placement {
         use desktop_core::app_state::PersistedAppState;
         use gpui_kit::{
@@ -415,7 +420,7 @@ mod tests {
                 ),
                 (Some(":close"), &[], &[CLOSE]),
                 (Some(":"), &[], &[]),
-                if tabs_in_bar {
+                if tabs_in_bar && !cfg!(target_os = "windows") {
                     (None, &[CLOSE, MINIMIZE, MAXIMIZE], &[])
                 } else {
                     (None, &[], &[MINIMIZE, MAXIMIZE, CLOSE])

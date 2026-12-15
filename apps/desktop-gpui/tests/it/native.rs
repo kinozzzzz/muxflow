@@ -322,7 +322,7 @@ fn choosing_a_menu_item_runs_an_available_command_unless_a_dialog_is_open(cx: &m
     assert_eq!(ran.get(), 1, "a dialog owns the keyboard");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[gpui_kit::test]
 fn the_menus_open_from_a_title_bar_button(cx: &mut TestAppContext) {
     let (_dir, handle) = app_window(cx);
@@ -335,6 +335,21 @@ fn the_menus_open_from_a_title_bar_button(cx: &mut TestAppContext) {
         for name in ["Edit", "View", "Window"] {
             let found = window.try_find_by_label(name);
             assert_eq!(found.and_then(|found| found.role()), Some(Role::MenuItem));
+        }
+    });
+}
+
+#[cfg(target_os = "windows")]
+#[gpui_kit::test]
+fn windows_has_controls_even_without_linux_client_decorations(cx: &mut TestAppContext) {
+    let (_dir, handle) = app_window(cx);
+    with_window(handle, cx, |window, _| {
+        let mut previous = window.find_by_label("Main menu").bounds().right();
+        for label in ["Minimize", "Maximize", "Close window"] {
+            let button = window.find_by_label(label);
+            assert_eq!(button.role(), Some(Role::Button));
+            assert!(button.bounds().left() >= previous);
+            previous = button.bounds().right();
         }
     });
 }

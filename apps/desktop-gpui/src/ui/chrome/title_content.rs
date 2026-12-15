@@ -329,13 +329,19 @@ impl RenderOnce for TitleContent {
             };
             // Reserve room to drag the bar even when the tabs fill the strip.
             // At minimum width, trailing window controls can use part of it.
-            let drag_space = div().w(ui(32.)).h_full().map(|space| {
-                if self.has_trailing_window_controls {
-                    space.flex_shrink_1().min_w(ui(8.))
-                } else {
-                    space.flex_none()
-                }
-            });
+            let drag_space = div()
+                .w(ui(32.))
+                .h_full()
+                .when(cfg!(target_os = "windows"), |space| {
+                    space.window_control_area(gpui_kit::WindowControlArea::Drag)
+                })
+                .map(|space| {
+                    if self.has_trailing_window_controls && !cfg!(target_os = "windows") {
+                        space.flex_shrink_1().min_w(ui(8.))
+                    } else {
+                        space.flex_none()
+                    }
+                });
 
             h_flex()
                 .w_full()
@@ -380,6 +386,9 @@ impl RenderOnce for TitleContent {
                 .child(
                     div()
                         .id("title-workspace-name")
+                        .when(cfg!(target_os = "windows"), |this| {
+                            this.window_control_area(gpui_kit::WindowControlArea::Drag)
+                        })
                         .aria_label(SharedString::from(name.clone()))
                         .test_support()
                         .ml(ui(6.))
@@ -391,7 +400,15 @@ impl RenderOnce for TitleContent {
                         .child(name),
                 )
                 // The empty space: the window drags from here.
-                .child(div().flex_1().min_w(ui(8.)).h_full())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(ui(8.))
+                        .h_full()
+                        .when(cfg!(target_os = "windows"), |this| {
+                            this.window_control_area(gpui_kit::WindowControlArea::Drag)
+                        }),
+                )
                 .child(
                     group()
                         .children(update)

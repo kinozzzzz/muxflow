@@ -1,5 +1,5 @@
 //! The application menu: native on macOS (`set_menus`), in the title bar on
-//! Linux. Port of `menu.rs`, whose macOS menu was Tauri's default minus every
+//! Linux and Windows. Port of `menu.rs`, whose macOS menu was Tauri's default minus every
 //! close-window item. There is none here either: only one window exists, and
 //! ⌘W belongs to "Close current tab".
 //!
@@ -294,7 +294,7 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<Commands>(refresh).detach();
 }
 
-/// The menus as a popup, for Linux: each top-level menu is a submenu.
+/// The menus as a popup, for Linux and Windows: each top-level menu is a submenu.
 fn popup(menu: PopupMenu, window: &mut Window, cx: &mut gpui_kit::Context<PopupMenu>) -> PopupMenu {
     let entries: Vec<Entry> = cx
         .get_menus()
